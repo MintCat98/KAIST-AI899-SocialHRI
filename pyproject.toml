@@ -48,7 +48,13 @@ deploy = [
     "pyzmq",
     "websockets",
 ]
-dev = ["ruff"]
+hri = [
+    "inspect-robots>=1.0.0 ; python_version >= '3.11'",
+    "openai",
+    "anthropic",
+    "pillow",
+]
+dev = ["ruff", "pytest"]
 
 [tool.uv]
 override-dependencies = [
@@ -57,10 +63,11 @@ override-dependencies = [
 ]
 
 [tool.setuptools.packages.find]
-include = ["abc_minimal*", "abc_sim*", "deploy*"]
+include = ["abc_minimal*", "abc_sim*", "deploy*", "social_hri*"]
 
 [tool.setuptools.package-data]
 abc_sim = ["models/*.xml", "models/assets_manifest.json"]
+social_hri = ["assets/**/*"]
 
 [tool.uv.sources]
 torch = { index = "pytorch-cu128" }
