@@ -15,7 +15,8 @@ dependencies = [
     "mujoco~=3.8.0",
     "mujoco-warp==3.8.0.3",
     "warp-lang==1.13.0",
-    "mjviser",
+    # 0.0.17 switched to mujoco-core 4.x, which overwrites the pinned mujoco 3.8 files.
+    "mjviser<0.0.17",
     "viser",
     "imageio[ffmpeg]",
     "gymnasium>=1.1",
