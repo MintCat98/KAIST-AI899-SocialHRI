@@ -3,6 +3,7 @@
     uv run python -m social_hri.run --task t1 --model scripted
     uv run python -m social_hri.run --task t1 --model fable --layouts 10
     uv run python -m social_hri.run --task t1 --model astra --layouts 10
+    uv run python -m social_hri.run --task t1 --model opus_cli --resume
 
 Output: <out>/<task>/<model>/{episodes/*.json, videos/*.mp4, requests/, logs/}.
 """
@@ -19,7 +20,7 @@ from inspect_robots import eval as run_eval
 
 from .embodiment import HriEmbodiment
 from .grading import grade
-from .models import ScriptedModel
+from .models import Guarded, ScriptedModel
 from .policy import CodePolicy
 from .sim import HriSim
 from .tasks import (
@@ -62,7 +63,17 @@ def make_model(name: str, model_id: str | None = None):
         return ScriptedModel(BASELINES[name], name)
     from .providers import make_provider
 
-    return make_provider(name, model_id)
+    return Guarded(make_provider(name, model_id))
+
+
+def stored_rows(out: Path) -> dict[str, dict]:
+    """Episodes already graded in this folder; anything else (errors, missing files) is still to run."""
+    rows = {}
+    for path in sorted((out / "episodes").glob("*.json")):
+        row = json.loads(path.read_text())
+        if "outcome" in row:
+            rows[row["id"]] = row
+    return rows
 
 
 class EpisodeSink:
@@ -116,41 +127,48 @@ def run(
     seed: int,
     retries: int = 2,
     model_id: str | None = None,
+    resume: bool = False,
 ) -> dict[str, dict]:
     sim = HriSim()
     episodes = TASKS[task_name](sim, layouts, seed)
     out = out / task_name / model_name
     embodiment = HriEmbodiment(episodes, sim=sim)
     model = make_model(model_name, model_id)
-    rows: dict[str, dict] = {}
-    pending = episodes
+    # Layouts depend only on (seed, layout index), so a rerun meets the same scenes.
+    done = stored_rows(out) if resume else {}
+    rows: dict[str, dict] = {e.id: done[e.id] for e in episodes if e.id in done}
+    pending = [e for e in episodes if e.id not in rows]
     # API failures are not model mistakes: those episodes are rerun on the same scene and seed.
     for _ in range(1 + retries):
+        if not pending or getattr(model, "tripped", False):
+            break
         task = to_task(f"hri-{task_name}", pending)
         sink = EpisodeSink(out, task, pending, embodiment, model_name)
         policy = CodePolicy(model, artifact_dir=out / "requests")
         run_eval(task, policy, embodiment, log_dir=str(out / "logs"), sinks=[sink], seed=seed)
         rows.update(sink.rows)
         pending = [e for e in pending if sink.rows.get(e.id, {}).get("stop_reason") == CONNECTION_ERROR]
-        if not pending:
-            break
     embodiment.close()
+    if getattr(model, "tripped", False):
+        print(f"stopped: {model.limit} model calls in a row failed; {len(pending)} episodes left. "
+              "Rerun the same command with --resume once the CLI or API answers again.")
     return rows
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--task", choices=sorted(TASKS), default="t1")
-    parser.add_argument("--model", default="scripted", help="astra, fable, or a baseline: scripted, camera_frame")
+    parser.add_argument("--model", default="scripted", help="astra, fable (API), opus_cli, terra_cli (subscription CLI), or a baseline: scripted, camera_frame")
     parser.add_argument("--layouts", type=int, help="number of layouts (default: 10 for t1, 4 otherwise)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--model-id", help="override the provider model ID")
     parser.add_argument("--out", type=Path, default=Path("outputs/hri"))
+    parser.add_argument("--resume", action="store_true", help="keep episodes already graded in --out and run the rest")
     args = parser.parse_args()
 
     load_dotenv()
     layouts = args.layouts or (10 if args.task == "t1" else 4)
-    rows = run(args.task, args.model, args.out, layouts, args.seed, model_id=args.model_id)
+    rows = run(args.task, args.model, args.out, layouts, args.seed, model_id=args.model_id, resume=args.resume)
     for row in rows.values():
         outcome = row.get("outcome") or {}
         print(f"{row['id']:<18} {row['status']:<8} {outcome.get('category', row.get('stop_reason') or '-'):<16} "

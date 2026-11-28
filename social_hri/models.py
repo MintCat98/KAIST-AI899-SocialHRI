@@ -37,6 +37,28 @@ class Model(Protocol):
     def generate(self, request: ModelRequest) -> ModelReply: ...
 
 
+class Guarded:
+    """Stops calling a model after repeated transport failures, such as an exhausted usage limit."""
+
+    def __init__(self, model: Model, limit: int = 3):
+        self.model, self.name, self.limit, self.failures = model, model.name, limit, 0
+
+    @property
+    def tripped(self) -> bool:
+        return self.failures >= self.limit
+
+    def generate(self, request: ModelRequest) -> ModelReply:
+        if self.tripped:
+            raise ModelConnectionError(f"not called: the previous {self.limit} calls failed")
+        try:
+            reply = self.model.generate(request)
+        except ModelConnectionError:
+            self.failures += 1
+            raise
+        self.failures = 0
+        return reply
+
+
 class ScriptedModel:
     """Internal baseline: writes policy code from the hidden scene target (never used for a real model)."""
 
