@@ -21,10 +21,12 @@ from .grading import pick_outcome
 from .models import ScriptedModel
 from .policy import CodePolicy
 from .sim import HriSim
-from .tasks import Episode, scripted_pick, t1_episodes, to_task
+from .tasks import Episode, scripted_camera_frame, scripted_pick, t1_episodes, to_task
 
 CONNECTION_ERROR = "connection_error"
-TASKS = {"t1": (t1_episodes, scripted_pick)}
+TASKS = {"t1": t1_episodes}
+# Stand-in models that need no API: the answer-aware baseline and an image-frame control.
+BASELINES = {"scripted": scripted_pick, "camera_frame": scripted_camera_frame}
 
 
 def load_dotenv(path: Path = Path(".env")) -> None:
@@ -37,9 +39,9 @@ def load_dotenv(path: Path = Path(".env")) -> None:
             os.environ.setdefault(key.strip(), value.strip().strip("'\""))
 
 
-def make_model(name: str, script, model_id: str | None = None):
-    if name == "scripted":
-        return ScriptedModel(script)
+def make_model(name: str, model_id: str | None = None):
+    if name in BASELINES:
+        return ScriptedModel(BASELINES[name], name)
     from .providers import make_provider
 
     return make_provider(name, model_id)
@@ -105,12 +107,11 @@ def run(
     retries: int = 2,
     model_id: str | None = None,
 ) -> dict[str, dict]:
-    build, script = TASKS[task_name]
     sim = HriSim()
-    episodes = build(sim, layouts, seed)
+    episodes = TASKS[task_name](sim, layouts, seed)
     out = out / task_name / model_name
     embodiment = HriEmbodiment(episodes, sim=sim)
-    model = make_model(model_name, script, model_id)
+    model = make_model(model_name, model_id)
     rows: dict[str, dict] = {}
     pending = episodes
     # API failures are not model mistakes: those episodes are rerun on the same scene and seed.
@@ -130,7 +131,7 @@ def run(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--task", choices=sorted(TASKS), default="t1")
-    parser.add_argument("--model", default="scripted", help="scripted, astra or fable")
+    parser.add_argument("--model", default="scripted", help="astra, fable, or a baseline: scripted, camera_frame")
     parser.add_argument("--layouts", type=int, default=10)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--model-id", help="override the provider model ID")

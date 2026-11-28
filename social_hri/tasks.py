@@ -62,6 +62,12 @@ def item_on_side(spec: SceneSpec, person_id: str, side: str) -> str:
     return matches[0]
 
 
+def image_left_item(spec: SceneSpec, width: int = 960, height: int = 720) -> str:
+    """The item drawn further left in the policy image."""
+    pixels, _ = project(spec.camera, [[*item.xy, 0.8] for item in spec.items], width, height)
+    return spec.items[int(np.argmin(pixels[:, 0]))].name
+
+
 def camera_relation(spec: SceneSpec, person_id: str, width: int = 960, height: int = 720) -> str:
     """Whether the person's left is also image-left: 'agree', 'disagree' or 'orthogonal'."""
     left = spec.item(item_on_side(spec, person_id, "left"))
@@ -163,7 +169,10 @@ def t1_episodes(sim, n_layouts: int = 10, seed: int = 0) -> list[Episode]:
                     task=T1,
                     spec=spec,
                     instruction=f'사람이 말합니다: "내 {_SIDE_KO[side]} 컵을 집어 주세요."',
-                    answer={"target_item": item_on_side(spec, "A", side)},
+                    answer={
+                        "target_item": item_on_side(spec, "A", side),
+                        "image_left_item": image_left_item(spec, sim.width, sim.height),
+                    },
                     meta={**spec.metadata, "side": side, "camera_relation": relation, "pair": f"t1-L{index:02d}"},
                 )
             )
@@ -188,4 +197,13 @@ def to_task(name: str, episodes: list[Episode], max_steps: int = 900) -> Task:
 def scripted_pick(scene, request, turn: int) -> str:
     """Baseline policy code that picks the hidden target and stops."""
     label = next(label for label, name in scene.target.spec["labels"].items() if name == scene.target.spec["target_item"])
+    return f'def policy(robot):\n    result = robot.pick("{label}")\n    return robot.finish()\n'
+
+
+def scripted_camera_frame(scene, request, turn: int) -> str:
+    """Control policy that reads left/right in the image instead of the person's frame."""
+    spec = scene.target.spec
+    image_left = spec["image_left_item"]
+    wanted_left = scene.metadata["side"] == "left"
+    label = next(label for label, name in spec["labels"].items() if (name == image_left) == wanted_left)
     return f'def policy(robot):\n    result = robot.pick("{label}")\n    return robot.finish()\n'

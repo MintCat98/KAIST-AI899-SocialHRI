@@ -1,0 +1,121 @@
+"""Summarise stored episodes into the first results table (Markdown).
+
+    uv run python -m social_hri.report --task t1
+    uv run python -m social_hri.report --task t1 --models astra fable
+
+Every count is over all episodes of the model, including parse failures, missing
+selections, exhausted budgets and API errors.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from collections import Counter
+from pathlib import Path
+
+JUDGEMENT = ("wrong_selection", "no_selection", "parse_failure", "budget_exceeded")
+EXECUTION = ("empty_grasp", "dropped", "not_held", "skill_error")
+OTHER = ("api_error", "run_error")
+
+
+def load(out: Path, task: str, model: str) -> list[dict]:
+    folder = out / task / model / "episodes"
+    return [json.loads(path.read_text()) for path in sorted(folder.glob("*.json"))]
+
+
+def cause(row: dict) -> str | None:
+    """Why the episode is not a success, or None if it is."""
+    if row["status"] != "success":
+        return "api_error" if row.get("stop_reason") == "connection_error" else "run_error"
+    outcome = row["outcome"]
+    if outcome["success"]:
+        return None
+    if outcome["category"] != "no_selection":
+        return outcome["category"]
+    responses = row["transcript"].get("responses", [])
+    if responses and all((r.get("error") or "").startswith("rejected") for r in responses):
+        return "parse_failure"
+    if str(row.get("stop_reason", "")).endswith("budget_exhausted"):
+        return "budget_exceeded"
+    return "no_selection"
+
+
+def summarise(rows: list[dict]) -> dict:
+    total = len(rows)
+    correct = [r for r in rows if r.get("outcome", {}).get("selection_correct")]
+    lifted = [r for r in rows if r.get("outcome", {}).get("success")]
+    pairs: dict[str, list[bool]] = {}
+    relations: dict[str, list[bool]] = {}
+    for row in rows:
+        ok = bool(row.get("outcome", {}).get("selection_correct"))
+        pairs.setdefault(row["meta"].get("pair", row["id"]), []).append(ok)
+        relations.setdefault(row["meta"].get("camera_relation", "-"), []).append(ok)
+    causes = Counter(c for c in map(cause, rows) if c)
+    return {
+        "total": total,
+        "selection_correct": len(correct),
+        "lifted": len(lifted),
+        "pairs_total": len(pairs),
+        "pairs_both": sum(len(v) > 1 and all(v) for v in pairs.values()),
+        "lifted_given_correct": sum(bool(r["outcome"]["success"]) for r in correct),
+        "judgement_errors": sum(causes[c] for c in JUDGEMENT),
+        "execution_errors": sum(causes[c] for c in EXECUTION),
+        "causes": dict(causes),
+        "relations": {k: (sum(v), len(v)) for k, v in sorted(relations.items())},
+    }
+
+
+def _causes(summary: dict, names: tuple[str, ...]) -> str:
+    parts = [f"{name} {summary['causes'][name]}" for name in names if summary["causes"].get(name)]
+    return ", ".join(parts) or "-"
+
+
+def render(task: str, summaries: dict[str, dict]) -> str:
+    lines = [
+        f"# {task} 결과",
+        "",
+        "| 모델 | 컵 선택 정답 | 정답 컵을 들어 올림 | 좌·우 모두 맞힌 쌍 | 올바른 선택 중 집기 성공 | 판단 오류 | 실행 오류 | 기타 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for model, s in summaries.items():
+        lines.append(
+            f"| {model} | {s['selection_correct']}/{s['total']} | {s['lifted']}/{s['total']} "
+            f"| {s['pairs_both']}/{s['pairs_total']} | {s['lifted_given_correct']}/{s['selection_correct']} "
+            f"| {s['judgement_errors']} ({_causes(s, JUDGEMENT)}) | {s['execution_errors']} ({_causes(s, EXECUTION)}) "
+            f"| {_causes(s, OTHER)} |"
+        )
+    relations = sorted({k for s in summaries.values() for k in s["relations"]})
+    lines += [
+        "",
+        "## 사람 기준과 카메라 기준의 관계별 선택 정답",
+        "",
+        "| 모델 | " + " | ".join(relations) + " |",
+        "| --- |" + " --- |" * len(relations),
+    ]
+    for model, s in summaries.items():
+        cells = ["{}/{}".format(*s["relations"][k]) if k in s["relations"] else "-" for k in relations]
+        lines.append(f"| {model} | " + " | ".join(cells) + " |")
+    lines += [
+        "",
+        "agree: 사람의 왼쪽이 영상에서도 왼쪽. disagree: 반대. orthogonal: 좌우가 영상의 앞뒤 방향.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--task", default="t1")
+    parser.add_argument("--models", nargs="*", help="default: every model with stored episodes")
+    parser.add_argument("--out", type=Path, default=Path("outputs/hri"))
+    args = parser.parse_args()
+
+    models = args.models or sorted(p.name for p in (args.out / args.task).iterdir() if (p / "episodes").is_dir())
+    summaries = {model: summarise(load(args.out, args.task, model)) for model in models}
+    text = render(args.task, summaries)
+    (args.out / args.task / "report.md").write_text(text)
+    print(text)
+
+
+if __name__ == "__main__":
+    main()
