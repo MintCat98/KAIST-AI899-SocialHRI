@@ -265,6 +265,13 @@ _TASK_SPECS: tuple[SimTaskSpec, ...] = (
         ),
     ),
     SimTaskSpec(
+        name="hri_left_right_cup",
+        env_task="hri",
+        prompt="hand over the cup the person asks for",
+        description="Social-HRI scenes; built and graded by the social_hri package.",
+        aliases=("social_hri",),
+    ),
+    SimTaskSpec(
         name="sweep_away_paper_scraps_from_table",
         env_task="sweep",
         prompt="sweep away paper scraps from the table",

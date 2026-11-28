@@ -108,6 +108,7 @@ SIM_TASK_PACKAGES = {
     "put_bottles": ("task_water_bottles",),
     "dishrack": ("task_dishrack",),
     "mug_flip": ("mug", "tray", "task_mug_flip"),
+    "hri": ("mug",),
     "sweep": ("brush_flat", "dustpan", "garbage_can", "paper_ball"),
     "inhand_transfer": ("task_inhand_transfer", "assets_robocasa"),
     "grab_clutter": ("task_grab_clutter", "task_bins"),

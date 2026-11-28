@@ -52,6 +52,8 @@ _SCENE_TASKS: tuple[SceneTaskSpec, ...] = (
     SceneTaskSpec(name="blocks", scene_xml=_MODELS_DIR / "yam_blocks_scene.xml"),
     SceneTaskSpec(name="mug_tree", scene_xml=_MODELS_DIR / "yam_mug_tree_scene.xml"),
     SceneTaskSpec(name="mug_flip", scene_xml=_MODELS_DIR / "yam_mug_flip_scene.xml"),
+    # Base scene only; social_hri.scene rewrites it per episode (avatar, items, camera).
+    SceneTaskSpec(name="hri", scene_xml=_MODELS_DIR / "yam_mug_flip_scene.xml"),
     # Keep physics_dt * control_decimation near 1/30 s for policy timing.
     SceneTaskSpec(
         name="pour",
