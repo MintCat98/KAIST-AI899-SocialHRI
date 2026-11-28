@@ -1,0 +1,160 @@
+{
+  "name": "casual-walker",
+  "mesh": "avatar.obj",
+  "texture": "avatar.png",
+  "source": {
+    "page": "https://tevy.dev/models/casual-walker",
+    "url": "https://tevy.dev/models/casual-walker/v1/lod1.glb",
+    "version": "v1 LOD1",
+    "license": "CC0 1.0",
+    "sha256": "ed578eebe688843f684391719158a08bf454665fd63f16df6b4745a57cffda9f",
+    "conversion": "scripts/hri/build_avatar.py: meshopt/KTX2 decode, linear-blend-skinned 'receive' pose baked into vertices, axes remapped to x=forward y=left z=up"
+  },
+  "axes": {
+    "forward": [
+      1,
+      0,
+      0
+    ],
+    "left": [
+      0,
+      1,
+      0
+    ],
+    "up": [
+      0,
+      0,
+      1
+    ]
+  },
+  "height_m": 1.7877,
+  "pose": "receive",
+  "receiving_hand": "right",
+  "palm_center": [
+    0.4156,
+    -0.073,
+    1.0234
+  ],
+  "palm_normal": [
+    0.0484,
+    -0.2436,
+    0.9687
+  ],
+  "chest_label": [
+    0.213,
+    0.0,
+    1.2478
+  ],
+  "head": [
+    -0.0161,
+    0.0,
+    1.6036
+  ],
+  "collision": [
+    {
+      "type": "capsule",
+      "fromto": [
+        0.0,
+        0.0,
+        0.9581,
+        -0.0364,
+        0.0,
+        1.4549
+      ],
+      "size": 0.15
+    },
+    {
+      "type": "capsule",
+      "fromto": [
+        -0.0071,
+        0.0881,
+        0.8939,
+        -0.0106,
+        0.0988,
+        0.1614
+      ],
+      "size": 0.08
+    },
+    {
+      "type": "capsule",
+      "fromto": [
+        -0.0071,
+        -0.0881,
+        0.8939,
+        -0.0106,
+        -0.0988,
+        0.1614
+      ],
+      "size": 0.08
+    },
+    {
+      "type": "sphere",
+      "pos": [
+        -0.0161,
+        0.0,
+        1.6836
+      ],
+      "size": 0.11
+    },
+    {
+      "type": "capsule",
+      "fromto": [
+        -0.0106,
+        -0.1818,
+        1.4372,
+        0.1523,
+        -0.1599,
+        1.181
+      ],
+      "size": 0.05
+    },
+    {
+      "type": "capsule",
+      "fromto": [
+        0.1523,
+        -0.1599,
+        1.181,
+        0.3418,
+        -0.0773,
+        1.026
+      ],
+      "size": 0.04
+    },
+    {
+      "type": "capsule",
+      "fromto": [
+        0.3418,
+        -0.0773,
+        1.026,
+        0.5514,
+        -0.0773,
+        1.0155
+      ],
+      "size": 0.03
+    },
+    {
+      "type": "capsule",
+      "fromto": [
+        -0.0106,
+        0.1818,
+        1.4372,
+        -0.0106,
+        0.218,
+        1.135
+      ],
+      "size": 0.05
+    },
+    {
+      "type": "capsule",
+      "fromto": [
+        -0.0106,
+        0.218,
+        1.135,
+        0.015,
+        0.2385,
+        0.8786
+      ],
+      "size": 0.04
+    }
+  ]
+}
