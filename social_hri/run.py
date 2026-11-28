@@ -37,12 +37,12 @@ def load_dotenv(path: Path = Path(".env")) -> None:
             os.environ.setdefault(key.strip(), value.strip().strip("'\""))
 
 
-def make_model(name: str, script):
+def make_model(name: str, script, model_id: str | None = None):
     if name == "scripted":
         return ScriptedModel(script)
     from .providers import make_provider
 
-    return make_provider(name)
+    return make_provider(name, model_id)
 
 
 class EpisodeSink:
@@ -96,13 +96,21 @@ class EpisodeSink:
         self.embodiment.save_video(self.out / "videos" / f"{episode.id}.mp4")
 
 
-def run(task_name: str, model_name: str, out: Path, layouts: int, seed: int, retries: int = 2) -> dict[str, dict]:
+def run(
+    task_name: str,
+    model_name: str,
+    out: Path,
+    layouts: int,
+    seed: int,
+    retries: int = 2,
+    model_id: str | None = None,
+) -> dict[str, dict]:
     build, script = TASKS[task_name]
     sim = HriSim()
     episodes = build(sim, layouts, seed)
     out = out / task_name / model_name
     embodiment = HriEmbodiment(episodes, sim=sim)
-    model = make_model(model_name, script)
+    model = make_model(model_name, script, model_id)
     rows: dict[str, dict] = {}
     pending = episodes
     # API failures are not model mistakes: those episodes are rerun on the same scene and seed.
@@ -125,11 +133,12 @@ def main() -> None:
     parser.add_argument("--model", default="scripted", help="scripted, astra or fable")
     parser.add_argument("--layouts", type=int, default=10)
     parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--model-id", help="override the provider model ID")
     parser.add_argument("--out", type=Path, default=Path("outputs/hri"))
     args = parser.parse_args()
 
     load_dotenv()
-    rows = run(args.task, args.model, args.out, args.layouts, args.seed)
+    rows = run(args.task, args.model, args.out, args.layouts, args.seed, model_id=args.model_id)
     for row in rows.values():
         outcome = row.get("outcome") or {}
         print(f"{row['id']:<16} {row['status']:<8} {outcome.get('category', row.get('stop_reason') or '-'):<16} "

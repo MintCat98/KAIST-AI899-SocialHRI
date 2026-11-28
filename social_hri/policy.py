@@ -108,7 +108,8 @@ class CodePolicy:
     def reset(self, scene) -> None:
         self._scene_id = scene.id
         self._reset_episode(scene.instruction)
-        self.model.start_episode(scene)
+        if getattr(self.model, "privileged", False):
+            self.model.start_episode(scene)
 
     def _reset_episode(self, instruction: str) -> None:
         self._instruction = instruction

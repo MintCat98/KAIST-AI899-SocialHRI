@@ -30,15 +30,18 @@ class ModelReply:
 
 
 class Model(Protocol):
-    name: str
+    """Provider adapters implement only this; they never receive the scene or its target."""
 
-    def start_episode(self, scene) -> None: ...
+    name: str
 
     def generate(self, request: ModelRequest) -> ModelReply: ...
 
 
 class ScriptedModel:
     """Internal baseline: writes policy code from the hidden scene target (never used for a real model)."""
+
+    # Only stand-in models flagged like this are handed the scene.
+    privileged = True
 
     def __init__(self, script: Callable[[object, ModelRequest, int], str], name: str = "scripted"):
         self.name = name
@@ -57,6 +60,8 @@ class ScriptedModel:
 
 class ReplayModel:
     """Replays stored replies per scene id, to exercise the pipeline without an API."""
+
+    privileged = True
 
     def __init__(self, replies: dict[str, list[str]], name: str = "replay"):
         self.name = name
