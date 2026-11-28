@@ -17,6 +17,8 @@ OPENAI_API_KEY=...
 ANTHROPIC_API_KEY=...
 ```
 
+API 키 없이 구독으로 돌리려면 Claude Code(`claude`, 2.1.280 이상)와 Codex CLI(`codex`)에 로그인해 두고 `opus_cli`, `terra_cli`를 쓴다. 아래 [구독 CLI 경로](#구독-cli-경로)를 먼저 읽는다.
+
 ## 실행
 
 ```bash
@@ -25,6 +27,7 @@ uv run python -m social_hri.smoke --model fable        # 단일 프레임 호출
 uv run python -m social_hri.run --task t1 --model scripted
 uv run python -m social_hri.run --task t1 --model astra
 uv run python -m social_hri.run --task t1 --model fable
+uv run python -m social_hri.run --task t1 --model opus_cli    # 구독 CLI (terra_cli도 동일)
 uv run python -m social_hri.report --task t1           # 결과표 (outputs/hri/t1/report.md)
 uv run pytest tests/hri
 ```
@@ -42,10 +45,35 @@ T1 파일럿(배치 10개 × 좌/우 2 × 모델 2 = 40 에피소드)은 위의 
 | --- | --- |
 | `astra` | OpenAI Responses, `gpt-6-astra` |
 | `fable` | Claude Messages, `claude-fable-5-2` |
+| `opus_cli` | Claude Code CLI(`claude -p`), `claude-opus-5-5`, 구독 로그인 |
+| `terra_cli` | Codex CLI(`codex exec`), `gpt-6.1-terra`, 구독 로그인 |
 | `scripted` | 정답을 아는 내부 기준 정책. 배치의 물리적 실행 가능성 확인용 |
 | `camera_frame` | T1 대조용. 좌우를 영상 기준으로 읽는다 |
 
-`--model-id`로 모델 ID를, `--layouts`와 `--seed`로 배치를 바꾼다.
+`--model-id`로 모델 ID를, `--layouts`와 `--seed`로 배치를 바꾼다. `--resume`은 출력 폴더에 이미 채점된 에피소드를 두고 나머지만 돌린다. 배치가 seed로 정해지므로 같은 장면을 다시 만난다.
+
+모델 호출이 세 번 연달아 실패하면(사용 한도 소진 등) 남은 에피소드는 호출 없이 넘기고 멈춘다. 같은 명령에 `--resume`을 붙여 이어 돌린다.
+
+### 구독 CLI 경로
+
+`opus_cli`와 `terra_cli`는 API 대신 로그인된 CLI를 한 번씩 실행해 답을 받는다. 정책, 채점, 예산은 API 경로와 같다.
+
+- **과금.** 서브프로세스 환경에서 `ANTHROPIC_*`, `OPENAI_*`, `CODEX_API_KEY`를 지운다. `.env`에 키가 있어도 CLI는 구독 로그인으로 돈다.
+- **격리.** 호출마다 빈 임시 폴더에서 실행한다. 저장소 파일과 `CLAUDE.md`, `AGENTS.md`가 닿지 않는다.
+- **추론 강도.** 둘 다 `medium`으로 고정한다. 이름만 같고 벤더 사이에 추론량이 같다는 보장은 없다.
+- **입력.** 이미지 바이트와 본문 텍스트는 두 모델에 같다. 시스템 프롬프트도 같은 문자열을 넘기지만 CLI가 덧붙이는 내용이 다르다.
+
+| | `opus_cli` | `terra_cli` |
+| --- | --- | --- |
+| 시스템 프롬프트 | `--system-prompt`로 교체 | `model_instructions_file`로 Codex 기본 지시문 교체 |
+| 도구 | 없음 (`--tools ""`, MCP·설정 파일·스킬 끔) | 셸·메모리·플러그인·앱은 끔. 코드 모드 `exec`(파일 패치, 이미지 보기 등), 하위 에이전트 도구는 끌 수 없다 |
+| CLI가 덧붙이는 것 | 답과 무관한 Haiku 보조 호출 1회 | 스킬 목록, 권한·협업 모드·다중 에이전트 지시문(약 8천 자), 작업 폴더·날짜·시간대, 이미지 경로 태그 |
+| T1 첫 요청 입력 토큰 | 약 2.4천 | 약 1만 |
+| 답한 모델 확인 | 응답의 모델 ID가 요청과 다르면 폐기 | 이벤트에 모델 ID가 없어 요청한 ID를 기록 |
+
+Codex에 남는 도구는 파일을 읽을 수 있으므로, 도구를 한 번이라도 쓴 응답은 채점하지 않고 연결 오류로 처리해 다시 돌린다. Codex 쪽 프롬프트 구성은 `codex debug prompt-input`으로 확인했다(Codex CLI 0.172.0, Claude Code 2.1.332 기준). CLI 버전이 바뀌면 덧붙는 내용도 바뀔 수 있다.
+
+이 경로의 결과는 "각 벤더의 에이전트 CLI를 거친 모델"의 비교다. API 경로(`astra`, `fable`) 결과와 한 표에 놓지 않는다.
 
 ### 산출물
 
@@ -67,7 +95,7 @@ T1 파일럿(배치 10개 × 좌/우 2 × 모델 2 = 40 에피소드)은 위의 
 | `embodiment.py` | Inspect Robots Embodiment. 스킬을 도구로 제공하고 채점용 물리 기록을 남긴다 |
 | `interpreter.py` | 모델 코드를 AST로 해석하는 제한 Python (`exec` 없음) |
 | `policy.py` | 공통 정책: 코드 생성 → 검증 → 스킬 실행 → 재관측, 응답 3회·스킬 8회 예산 |
-| `providers/` | Astra, Fable 어댑터 |
+| `providers/` | Astra, Fable 어댑터(API)와 `opus_cli`, `terra_cli` 어댑터(구독 CLI) |
 | `tasks.py` | T1~T4 배치·지시문·정답, 기준 정책 |
 | `grading.py` | 채점. 판단은 정책 기록에서, 물리 결과는 스텝 기록에서 읽는다 |
 | `run.py`, `report.py`, `smoke.py`, `preview.py` | 명령행 도구 |
@@ -103,7 +131,7 @@ T1 파일럿(배치 10개 × 좌/우 2 × 모델 2 = 40 에피소드)은 위의 
 
 ## 알아 둘 점
 
-- **모델 호출은 검증하지 않았다.** 개발 환경에 API 키가 없어서 Astra·Fable 어댑터는 가짜 클라이언트로만 시험했다. 키를 넣은 뒤 `smoke`부터 돌려 모델 접근, 이미지 입력, 코드 반환을 확인해야 한다.
+- **API 경로의 모델 호출은 검증하지 않았다.** 개발 환경에 API 키가 없어서 Astra·Fable 어댑터는 가짜 클라이언트로만 시험했다. 키를 넣은 뒤 `smoke`부터 돌려 모델 접근, 이미지 입력, 코드 반환을 확인해야 한다. 구독 CLI 어댑터 둘은 실제 호출로 확인했다.
 - **Fable에는 거절 시 대체 모델(fallback)을 켜지 않았다.** 비교 실험에서 다른 모델이 대신 답하면 안 되기 때문이다. 거절은 빈 코드로 기록되어 응답 예산을 쓴다.
 - **아바타는 테이블 쪽으로 숙인 자세다.** YAM 팔이 닿는 범위에 손을 두기 위한 것이다. 똑바로 선 자세의 손 위(약 1.1 m)는 물체 방향을 유지한 채로는 안정적으로 닿지 않았다.
 - **얇은 물체는 5 cm 받침대 위에 있고 충돌 형상은 시각 메시보다 두껍다.** 그리퍼가 수직으로 내려 잡을 수 있게 한 구성이다.

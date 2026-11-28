@@ -28,6 +28,8 @@ uv run ruff check social_hri tests/hri scripts/hri
 # Social-HRI runs: task is t1 | t2 | t2_spontaneous | t3 | t3_explicit | t4 | t4_preference
 uv run python -m social_hri.run --task t1 --model scripted   # no API needed
 uv run python -m social_hri.run --task t1 --model fable      # or astra; keys in .env
+uv run python -m social_hri.run --task t1 --model opus_cli   # or terra_cli; subscription CLI login, no keys
+uv run python -m social_hri.run --task t1 --model opus_cli --resume   # keep graded episodes, run the rest
 uv run python -m social_hri.smoke --model fable              # one model call, no robot motion
 uv run python -m social_hri.report --task t1                 # table from stored episodes
 uv run python -m social_hri.preview                          # contact sheet of T1 policy images
@@ -63,7 +65,7 @@ One episode flows through these pieces:
 - **No `exec`/`eval` of model code.** `interpreter.py` walks the AST of a whitelisted subset and rejects everything else before any skill runs.
 - **Judgement and execution are graded separately.** `finish()` never counts as success. Keep new graders returning the common dict (`category`, `choice`, `choice_correct`, `achieved`, `success`, `detail`) so `report.py` works unchanged.
 - **Layouts must be physically servable.** Generators keep a layout only if `HriSim.can_pick` / `can_run` can plan the full sequence, and the `scripted` baseline is expected to score 100% on every task. After touching `skills.py`, `ik.py`, scene geometry or a generator, rerun `--model scripted` for the affected tasks. Changing sampling changes every episode, so results from before and after are not comparable.
-- **Model comparison stays clean.** Both providers get identical image bytes and text. The Fable adapter deliberately sets no refusal fallback (another model must not answer) and sends no sampling or thinking parameters. API failures raise `ModelConnectionError` and the episode is retried instead of being scored.
+- **Model comparison stays clean.** Both providers get identical image bytes and text. The Fable adapter deliberately sets no refusal fallback (another model must not answer) and sends no sampling or thinking parameters. API failures raise `ModelConnectionError` and the episode is retried instead of being scored. The subscription CLI providers (`opus_cli`, `terra_cli`) keep the same rule with what the CLIs allow: API keys are stripped from the subprocess, each call runs in an empty folder, tools are off where possible, and a Codex reply that used a tool is discarded. Each CLI still adds context of its own, so their results are not comparable with the API providers; `social_hri/README.md` lists the differences.
 
 ### Robot facts that shaped the design
 
