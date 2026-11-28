@@ -17,8 +17,9 @@ from .scene import (
     item_body,
     label_texture,
     load_avatar,
+    person_site,
 )
-from .skills import ARM, GRIP, Skills
+from .skills import ARM, GRIP, SkillError, Skills
 
 ENV_TASK = "hri"
 _FINGER_OPEN = 0.0475
@@ -101,6 +102,26 @@ class HriSim:
         self.skills.sync(self.data.qpos)
         pos, yaw = self.item_pose(name)
         return self.skills.plan_pick(self.state(), pos, yaw, self.spec.item(name).kind) is not None
+
+    def can_run(self, name: str, rotate_deg: float = 0.0, person_id: str | None = None) -> bool:
+        """Plan pick -> rotate -> present without executing; True if every step has a plan."""
+        skills = self.skills
+        skills.release()
+        skills.sync(self.data.qpos)
+        pos, yaw = self.item_pose(name)
+        body = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, item_body(name))
+        try:
+            actions = skills.pick(self.state(), pos, yaw, self.spec.item(name).kind, body=body)
+            if rotate_deg:
+                actions = skills.rotate_held(actions[-1], rotate_deg)
+            if person_id is not None:
+                site = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_SITE, person_site(person_id, "present"))
+                skills.present(actions[-1], self.data.site_xpos[site].copy())
+            return True
+        except SkillError:
+            return False
+        finally:
+            skills.release()
 
     def state(self) -> np.ndarray:
         return np.asarray(self.env.get_state(), dtype=np.float64)

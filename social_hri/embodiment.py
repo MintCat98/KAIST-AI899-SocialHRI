@@ -26,9 +26,9 @@ from inspect_robots.types import Action, ActionChunk, Observation, StepResult
 
 from .ik import SIDES
 from .observe import policy_image
-from .scene import item_body, person_body, person_site
+from .scene import item_body, item_site, person_body, person_site
 from .sim import HriSim
-from .skills import SkillError
+from .skills import PAD_CENTRE, SkillError
 from .tasks import Episode
 
 CAMERAS = ("scene", "wrist", "top")
@@ -87,6 +87,7 @@ class HriEmbodiment:
         self._finger_bodies: dict[int, tuple[str, str]] = {}
         self._person_bodies: dict[int, str] = {}
         self._person_sites: dict[str, dict] = {}
+        self._item_sites: dict[str, dict] = {}
         self._item_bodies: dict[int, str] = {}
 
         low = np.array([-3.2] * 6 + [0.0] + [-3.2] * 6 + [0.0])
@@ -119,6 +120,14 @@ class HriEmbodiment:
         self.frames, self.skill_calls = [], []
         self._index_bodies()
         self._rest_height = {item.name: float(self._item_pose(item.name)[0][2]) for item in self.episode.spec.items}
+        self._item_sites = {
+            item.name: {
+                which: item_site(item.name, which)
+                for which in ("handle", "tip")
+                if mujoco.mj_name2id(self.sim.model, mujoco.mjtObj.mjOBJ_SITE, item_site(item.name, which)) >= 0
+            }
+            for item in self.episode.spec.items
+        }
         self._person_sites = {
             person.id: {which: self._site(person_site(person.id, which)) for which in ("palm", "present")}
             for person in self.episode.spec.persons
@@ -172,6 +181,10 @@ class HriEmbodiment:
         self._item_bodies = {b: n[len("item_") :] for b, n in names.items() if n in {item_body(i.name) for i in spec.items}}
         self._person_bodies = {b: n[len("person_") :] for b, n in names.items() if n in {person_body(p.id) for p in spec.persons}}
 
+    def _pad_centre(self, side: str) -> np.ndarray:
+        site = self.sim.skills.kin[side].site
+        return self.sim.data.site_xpos[site] + self.sim.data.site_xmat[site].reshape(3, 3) @ PAD_CENTRE
+
     def _site(self, name: str) -> list[float]:
         site = mujoco.mj_name2id(self.sim.model, mujoco.mjtObj.mjOBJ_SITE, name)
         return [round(float(v), 4) for v in self.sim.data.site_xpos[site]]
@@ -202,6 +215,7 @@ class HriEmbodiment:
             pos, rot = self._item_pose(name)
             grasped_by = next((s for s in SIDES if {(s, "lf"), (s, "rf")} <= fingers[name]), None)
             items[name] = {
+                "sites": {which: self._site(site) for which, site in self._item_sites[name].items()},
                 "pos": [round(float(v), 4) for v in pos],
                 "x_axis": [round(float(v), 4) for v in rot[:, 0]],
                 "up": round(float(rot[2, 2]), 4),
@@ -213,6 +227,7 @@ class HriEmbodiment:
             "t": self._t,
             "items": items,
             "persons": self._person_sites,
+            "grippers": {side: [round(float(v), 4) for v in self._pad_centre(side)] for side in SIDES},
             "person_contacts": {pid: sorted(touching) for pid, touching in person_touch.items()},
         }
 

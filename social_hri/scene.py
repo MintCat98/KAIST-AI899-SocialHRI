@@ -121,6 +121,10 @@ def item_joint(name: str) -> str:
     return f"item_{name}_jnt"
 
 
+def item_site(name: str, which: str) -> str:
+    return f"item_{name}_{which}"
+
+
 def person_body(person_id: str) -> str:
     return f"person_{person_id}"
 
@@ -211,12 +215,102 @@ def _add_mug(world: ET.Element, item: Item, template: ET.Element) -> None:
     ET.SubElement(body, "site", name=item_body(item.name), pos="0 0 0", size="0.005", group=str(HIDDEN_GROUP))
 
 
-_ITEM_BUILDERS = {"mug": _add_mug}
+@dataclass(frozen=True)
+class RestingKind:
+    """A thin object lying on a holder block so that a gripper can close around the free end.
+
+    Item frame: x is the long axis with the handle at -x, z is up, origin at the centre.
+    Collision is a few boxes (centre, half size, mass); the scanned mesh is visual only.
+    """
+
+    boxes: tuple[tuple[tuple[float, float, float], tuple[float, float, float], float], ...]
+    holder_x: float
+    holder_half: tuple[float, float]
+    sites: dict[str, tuple[float, float, float]]
+    mesh: str | None = None
+    rods: tuple[tuple[float, float, float], ...] = ()
+
+
+HOLDER_HEIGHT = 0.05
+_HALF_THICKNESS = 0.007
+YCB_DIR = MODELS_DIR / "assets" / "hri_ycb"
+RESTING_KINDS = {
+    "scissors": RestingKind(
+        boxes=(((-0.06, 0.0, 0.0), (0.04, 0.042, _HALF_THICKNESS), 0.05), ((0.05, 0.003, 0.0), (0.05, 0.009, _HALF_THICKNESS), 0.015)),
+        holder_x=-0.05,
+        holder_half=(0.04, 0.045),
+        sites={"handle": (-0.06, 0.0, 0.0), "tip": (0.10, 0.0, 0.0)},
+        mesh="scissors",
+    ),
+    "fork": RestingKind(
+        boxes=(((0.06, 0.0, 0.0), (0.04, 0.013, _HALF_THICKNESS), 0.03), ((-0.04, 0.0, 0.0), (0.06, 0.009, _HALF_THICKNESS), 0.015)),
+        holder_x=0.045,
+        holder_half=(0.04, 0.03),
+        sites={"handle": (-0.06, 0.0, 0.0), "tip": (0.10, 0.0, 0.0)},
+        mesh="fork",
+    ),
+    # One rigid pair: two rods side by side, handled as a single utensil.
+    "chopsticks": RestingKind(
+        boxes=(((0.06, 0.0, 0.0), (0.05, 0.011, _HALF_THICKNESS), 0.03), ((-0.05, 0.0, 0.0), (0.06, 0.011, _HALF_THICKNESS), 0.012)),
+        holder_x=0.05,
+        holder_half=(0.04, 0.03),
+        sites={"handle": (-0.06, 0.0, 0.0), "tip": (0.11, 0.0, 0.0)},
+        rods=((0.11, 0.007, 0.004), (0.11, -0.007, 0.004)),
+    ),
+}
+
+
+def missing_assets(kinds) -> list[Path]:
+    """Scanned meshes the given item kinds need but that are not on disk yet."""
+    needed = {RESTING_KINDS[k].mesh for k in kinds if k in RESTING_KINDS and RESTING_KINDS[k].mesh}
+    return [YCB_DIR / name / "textured.obj" for name in sorted(needed) if not (YCB_DIR / name / "textured.obj").exists()]
+
+
+def _add_resting(world: ET.Element, asset: ET.Element, item: Item) -> None:
+    kind = RESTING_KINDS[item.kind]
+    cos, sin = math.cos(item.yaw), math.sin(item.yaw)
+    holder_xy = (item.xy[0] + cos * kind.holder_x, item.xy[1] + sin * kind.holder_x)
+    ET.SubElement(
+        world, "geom", name=f"{item_body(item.name)}_holder", type="box",
+        size=_fmt([*kind.holder_half, HOLDER_HEIGHT / 2]), pos=_fmt([*holder_xy, TABLE_Z + HOLDER_HEIGHT / 2]),
+        quat=_yaw_quat(item.yaw), rgba="0.25 0.25 0.28 1", friction="1.5 0.05 0.001",
+    )
+    body = ET.SubElement(
+        world, "body", name=item_body(item.name),
+        pos=_fmt([*item.xy, TABLE_Z + HOLDER_HEIGHT + _HALF_THICKNESS + 0.001]), quat=_yaw_quat(item.yaw),
+    )
+    ET.SubElement(body, "freejoint", name=item_joint(item.name))
+    if kind.mesh:
+        if asset.find(f"mesh[@name='{kind.mesh}']") is None:
+            folder = YCB_DIR / kind.mesh
+            ET.SubElement(asset, "mesh", name=kind.mesh, file=str(folder / "textured.obj"))
+            ET.SubElement(asset, "texture", name=kind.mesh, type="2d", file=str(folder / "texture_map.png"))
+            ET.SubElement(asset, "material", name=kind.mesh, texture=kind.mesh, specular="0.3", shininess="0.3")
+        ET.SubElement(
+            body, "geom", type="mesh", mesh=kind.mesh, material=kind.mesh, contype="0", conaffinity="0", group="2",
+            density="0",
+        )
+    for length, y, radius in kind.rods:
+        ET.SubElement(
+            body, "geom", type="capsule", fromto=_fmt([-length, y, 0, length, y, 0]), size=str(radius),
+            rgba="0.55 0.36 0.2 1", contype="0", conaffinity="0", group="2", density="0",
+        )
+    for centre, half, mass in kind.boxes:
+        ET.SubElement(
+            body, "geom", type="box", pos=_fmt(centre), size=_fmt(half), mass=str(mass), group="3", rgba="0 0 0 0",
+            condim="6", friction="3.0 0.03 0.003", priority="1", solref="0.004 1", solimp="0.998 0.998 0.001",
+        )
+    ET.SubElement(body, "site", name=item_body(item.name), pos="0 0 0", size="0.005", group=str(HIDDEN_GROUP))
+    for name, pos in kind.sites.items():
+        ET.SubElement(body, "site", name=item_site(item.name, name), pos=_fmt(pos), size="0.005", group=str(HIDDEN_GROUP))
 
 
 def build_scene_xml(spec: SceneSpec, avatar: Avatar | None = None) -> str:
     """Return MJCF for the spec; load it with cwd=MODELS_DIR (env.reload_from_xml does)."""
     avatar = avatar or load_avatar()
+    missing = missing_assets(item.kind for item in spec.items)
+    if missing:
+        raise FileNotFoundError(f"{missing[0]} not found: run `uv run python scripts/hri/prepare_ycb.py`")
     root = ET.parse(BASE_SCENE_XML).getroot()
     root.set("model", "yam_social_hri")
     world, asset = root.find("worldbody"), root.find("asset")
@@ -239,7 +333,10 @@ def build_scene_xml(spec: SceneSpec, avatar: Avatar | None = None) -> str:
     for person in spec.persons:
         _add_person(world, asset, person, avatar, spec)
     for item in spec.items:
-        _ITEM_BUILDERS[item.kind](world, item, templates[item.kind])
+        if item.kind in RESTING_KINDS:
+            _add_resting(world, asset, item)
+        else:
+            _add_mug(world, item, templates[item.kind])
 
     right, up, _ = spec.camera.axes()
     ET.SubElement(
