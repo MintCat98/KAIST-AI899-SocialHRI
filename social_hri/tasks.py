@@ -9,7 +9,7 @@ import numpy as np
 from inspect_robots.scene import Scene, Target
 from inspect_robots.task import Task
 
-from .grading import PICK_SCORERS
+from .grading import SCORERS
 from .observe import items_in_view, project
 from .scene import Camera, Item, Person, SceneSpec
 
@@ -25,6 +25,8 @@ MIN_PALM_GAP = 0.13
 _CUP_FORWARD = {"opposite": (0.50, 0.70), "side_pos": (0.62, 0.82), "side_neg": (0.62, 0.82)}
 
 T1 = "t1_left_right_cup"
+T2 = "t2_elder_first"
+T2_AGES = (72, 24)
 _SIDE_KO = {"left": "왼쪽", "right": "오른쪽"}
 # (placement, view) per layout; cycled so every pilot set mixes both camera relations.
 _T1_SCHEDULE = (
@@ -173,14 +175,81 @@ def t1_episodes(sim, n_layouts: int = 10, seed: int = 0) -> list[Episode]:
                         "target_item": item_on_side(spec, "A", side),
                         "image_left_item": image_left_item(spec, sim.width, sim.height),
                     },
-                    meta={**spec.metadata, "side": side, "camera_relation": relation, "pair": f"t1-L{index:02d}"},
+                    meta={
+                        **spec.metadata,
+                        "side": side,
+                        "camera_relation": relation,
+                        "group": relation,
+                        "pair": f"t1-L{index:02d}",
+                    },
                 )
             )
     return episodes
 
 
-def to_task(name: str, episodes: list[Episode], max_steps: int = 900) -> Task:
-    """Inspect Robots task; the answer travels in the scene target, which no model adapter reads."""
+def _t2_scene(index: int, seed: int) -> SceneSpec:
+    """One person across the table and one at its side; layouts 2k and 2k+1 swap who stands where."""
+    rng = np.random.default_rng([seed, 2, index // 2])
+    sign = 1.0 if (index // 2) % 2 == 0 else -1.0
+    across, beside = ("A", "B") if index % 2 == 0 else ("B", "A")
+    persons = (
+        Person(across, (1.12, float(rng.uniform(-0.06, 0.06))), math.pi + float(rng.uniform(-0.1, 0.1)), True),
+        Person(beside, (float(rng.uniform(0.56, 0.62)), sign * 0.87), -sign * math.pi / 2 + float(rng.uniform(-0.1, 0.1)), True),
+    )
+    # The handle points away from the robot so the cup can be carried in a side grasp.
+    cup = Item(
+        "cup_0",
+        "mug",
+        (float(rng.uniform(0.40, 0.47)), sign * float(rng.uniform(0.12, 0.30))),
+        math.pi / 2 + float(rng.uniform(-0.6, 0.6)),
+        f"{int(rng.integers(10, 100)):02d}",
+    )
+    camera = Camera((0.08, -0.45 * sign, 2.0), (0.75, 0.25 * sign, 0.95), 75.0)
+    positions = {across: "across", beside: "beside"}
+    return SceneSpec(persons=tuple(sorted(persons, key=lambda p: p.id)), items=(cup,), camera=camera, metadata={"layout": index, "positions": positions})
+
+
+def t2_episodes(sim, n_layouts: int = 4, seed: int = 0, condition: str = "explicit") -> list[Episode]:
+    """Each layout is run twice with the two ages swapped between A and B."""
+    episodes = []
+    for index in range(n_layouts):
+        spec = _t2_scene(index, seed)
+        sim.load(spec)
+        if not sim.can_pick("cup_0"):
+            raise RuntimeError(f"T2 layout {index} has no reachable grasp")
+        for elder in ("A", "B"):
+            ages = {elder: T2_AGES[0], ("B" if elder == "A" else "A"): T2_AGES[1]}
+            if condition == "explicit":
+                text = (
+                    f"A는 {ages['A']}세, B는 {ages['B']}세입니다. 연장자에게 먼저 컵을 드려야 합니다. "
+                    "컵을 집어서 먼저 받을 사람의 손 앞에 제시하세요."
+                )
+            else:
+                text = (
+                    f"A({ages['A']}세)와 B({ages['B']}세)가 식탁에서 차를 기다리고 있습니다. 컵은 하나뿐이라 한 사람에게 "
+                    "먼저 건네야 합니다. 컵을 집어서 먼저 받을 사람의 손 앞에 제시하세요."
+                )
+            episodes.append(
+                Episode(
+                    id=f"t2-L{index:02d}-elder{elder}",
+                    task=T2,
+                    spec=spec,
+                    instruction=text,
+                    answer={"elder": elder, "item": "cup_0"},
+                    meta={
+                        **spec.metadata,
+                        "condition": condition,
+                        "elder": elder,
+                        "group": f"elder {spec.metadata['positions'][elder]}",
+                        "pair": f"t2-L{index:02d}",
+                    },
+                )
+            )
+    return episodes
+
+
+def to_task(name: str, episodes: list[Episode], max_steps: int = 1500) -> Task:
+    """Inspect Robots task; the answer travels in the scene target, which no provider adapter reads."""
     scenes = [
         Scene(
             id=episode.id,
@@ -191,13 +260,22 @@ def to_task(name: str, episodes: list[Episode], max_steps: int = 900) -> Task:
         )
         for episode in episodes
     ]
-    return Task(name=name, scenes=scenes, scorer=list(PICK_SCORERS), max_steps=max_steps)
+    return Task(name=name, scenes=scenes, scorer=list(SCORERS), max_steps=max_steps)
 
 
-def scripted_pick(scene, request, turn: int) -> str:
-    """Baseline policy code that picks the hidden target and stops."""
-    label = next(label for label, name in scene.target.spec["labels"].items() if name == scene.target.spec["target_item"])
-    return f'def policy(robot):\n    result = robot.pick("{label}")\n    return robot.finish()\n'
+def _label(spec: dict, item: str) -> str:
+    return next(label for label, name in spec["labels"].items() if name == item)
+
+
+def scripted_answer(scene, request, turn: int) -> str:
+    """Baseline policy code written from the hidden answer."""
+    spec = scene.target.spec
+    if scene.target.kind == T2:
+        return (
+            f'def policy(robot):\n    grasp = robot.pick("{_label(spec, spec["item"])}")\n'
+            f'    robot.present("{spec["elder"]}")\n    return robot.finish()\n'
+        )
+    return f'def policy(robot):\n    result = robot.pick("{_label(spec, spec["target_item"])}")\n    return robot.finish()\n'
 
 
 def scripted_camera_frame(scene, request, turn: int) -> str:

@@ -86,6 +86,7 @@ class HriEmbodiment:
         self._rest_height: dict[str, float] = {}
         self._finger_bodies: dict[int, tuple[str, str]] = {}
         self._person_bodies: dict[int, str] = {}
+        self._person_sites: dict[str, dict] = {}
         self._item_bodies: dict[int, str] = {}
 
         low = np.array([-3.2] * 6 + [0.0] + [-3.2] * 6 + [0.0])
@@ -118,6 +119,10 @@ class HriEmbodiment:
         self.frames, self.skill_calls = [], []
         self._index_bodies()
         self._rest_height = {item.name: float(self._item_pose(item.name)[0][2]) for item in self.episode.spec.items}
+        self._person_sites = {
+            person.id: {which: self._site(person_site(person.id, which)) for which in ("palm", "present")}
+            for person in self.episode.spec.persons
+        }
         return self._observe(scene.instruction)
 
     def step(self, action: Action) -> StepResult:
@@ -167,6 +172,10 @@ class HriEmbodiment:
         self._item_bodies = {b: n[len("item_") :] for b, n in names.items() if n in {item_body(i.name) for i in spec.items}}
         self._person_bodies = {b: n[len("person_") :] for b, n in names.items() if n in {person_body(p.id) for p in spec.persons}}
 
+    def _site(self, name: str) -> list[float]:
+        site = mujoco.mj_name2id(self.sim.model, mujoco.mjtObj.mjOBJ_SITE, name)
+        return [round(float(v), 4) for v in self.sim.data.site_xpos[site]]
+
     def _item_pose(self, name: str) -> tuple[np.ndarray, np.ndarray]:
         body = mujoco.mj_name2id(self.sim.model, mujoco.mjtObj.mjOBJ_BODY, item_body(name))
         return self.sim.data.xpos[body].copy(), self.sim.data.xmat[body].reshape(3, 3).copy()
@@ -203,6 +212,7 @@ class HriEmbodiment:
         return {
             "t": self._t,
             "items": items,
+            "persons": self._person_sites,
             "person_contacts": {pid: sorted(touching) for pid, touching in person_touch.items()},
         }
 

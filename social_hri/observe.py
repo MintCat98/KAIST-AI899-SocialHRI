@@ -8,11 +8,10 @@ import mujoco
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .scene import Camera, SceneSpec, item_body, person_body, person_site
+from .scene import Camera, SceneSpec, item_body
 
 _VISUAL_GROUPS = np.array([1, 1, 1, 0, 0, 0], dtype=np.uint8)
 _ITEM_TAG_HEIGHT = 0.085
-_PERSON_TAG_HEIGHT = 0.30
 
 
 def project(camera: Camera, points, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
@@ -43,21 +42,16 @@ def _body_pos(model, data, name: str) -> np.ndarray:
     return data.xpos[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, name)].copy()
 
 
-def _site_pos(model, data, name: str) -> np.ndarray:
-    return data.site_xpos[mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, name)].copy()
-
-
 def tag_anchors(model, data, spec: SceneSpec) -> list[tuple[str, np.ndarray, str]]:
-    """(text, world anchor, owning body) for every ID shown in the policy image."""
+    """(text, world anchor, owning body) for every object ID drawn on the policy image.
+
+    People are identified by the letter plate on their chest, which is part of the scene.
+    """
     tags = []
     for item in spec.items:
         if item.label:
             anchor = _body_pos(model, data, item_body(item.name)) + [0.0, 0.0, _ITEM_TAG_HEIGHT]
             tags.append((item.label, anchor, item_body(item.name)))
-    for person in spec.persons:
-        if person.show_label:
-            anchor = _site_pos(model, data, person_site(person.id, "head")) + [0.0, 0.0, _PERSON_TAG_HEIGHT]
-            tags.append((person.id, anchor, person_body(person.id)))
     return tags
 
 

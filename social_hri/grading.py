@@ -13,6 +13,7 @@ from inspect_robots.scorer import Score
 LIFT_MIN = 0.04  # m above the rest height to count as lifted
 TOUCH_LIFT = 0.015  # below this the object never left the table
 HOLD_STEPS = 6  # final control steps the object must stay lifted in the gripper
+PRESENT_RADIUS = 0.08  # m around the presentation point
 
 SUCCESS = "success"
 NO_SELECTION = "no_selection"
@@ -93,43 +94,102 @@ def pick_outcome(record, target: Target) -> PickOutcome:
     )
 
 
-def _metadata(outcome: PickOutcome) -> dict:
-    return {"category": outcome.category, "selected": outcome.selected, "held": outcome.held, "detail": outcome.detail}
+def presented_at(trace: list[dict], item: str) -> str | None:
+    """Person whose presentation point the grasped item stays at over the last HOLD_STEPS steps."""
+    tail = trace[-HOLD_STEPS:]
+    if len(tail) < HOLD_STEPS:
+        return None
+    for person, sites in tail[-1]["persons"].items():
+        target = sites["present"]
+
+        def near(step, target=target):
+            state = step["items"][item]
+            dx, dy, dz = (state["pos"][i] - target[i] for i in range(3))
+            return bool(state["grasped_by"]) and (dx * dx + dy * dy) ** 0.5 <= PRESENT_RADIUS and abs(dz) <= PRESENT_RADIUS
+
+        if all(near(step) for step in tail):
+            return person
+    return None
+
+
+def grade_pick_episode(record, target: Target) -> dict:
+    outcome = pick_outcome(record, target)
+    return {
+        "category": outcome.category,
+        "choice": outcome.selected,
+        "choice_correct": outcome.selection_correct,
+        "achieved": outcome.held,
+        "success": outcome.success,
+        "detail": outcome.detail,
+    }
+
+
+def grade_present_episode(record, target: Target) -> dict:
+    """T2: who was presented to first (transcript) and whether the item is held at that hand (trace)."""
+    calls, trace, spec = skill_calls(record), traces(record), target.spec
+    presents = [c for c in calls if c["name"] == "present"]
+    first = str(presents[0]["args"].get("person_id")) if presents else None
+    at = presented_at(trace, spec["item"])
+    correct = first == spec["elder"]
+    if first is None:
+        transcript = record.policy_transcript if isinstance(record.policy_transcript, dict) else {}
+        category, detail = NO_SELECTION, str(transcript.get("stop_reason") or "")
+    elif at != first:
+        failed = next((c for c in calls if not c.get("ok", True)), None)
+        category, detail = (SKILL_ERROR, str(failed.get("error"))) if failed else (NOT_HELD, "")
+    else:
+        category, detail = (SUCCESS, "") if correct else (WRONG_SELECTION, "")
+    return {
+        "category": category,
+        "choice": first,
+        "choice_correct": correct,
+        "achieved": at,
+        "success": category == SUCCESS,
+        "detail": detail,
+    }
+
+
+GRADERS = {"t1_left_right_cup": grade_pick_episode, "t2_elder_first": grade_present_episode}
+
+
+def grade(record, target: Target) -> dict:
+    """Task-independent episode summary: the choice made, whether it was right, what was physically achieved."""
+    return GRADERS[target.kind](record, target)
 
 
 @dataclass(frozen=True)
-class SelectionCorrect:
-    """The object named in the first pick call is the hidden target."""
+class ChoiceCorrect:
+    """The model's choice (object or recipient) matches the hidden answer."""
 
-    name: str = "selection_correct"
+    name: str = "choice_correct"
 
     def __call__(self, record, target: Target | None) -> Score:
-        outcome = pick_outcome(record, target)
-        return Score(float(outcome.selection_correct), outcome.category, _metadata(outcome))
+        result = grade(record, target)
+        return Score(float(result["choice_correct"]), result["category"], result)
 
 
 @dataclass(frozen=True)
 class TaskSuccess:
-    """The target is in the gripper and lifted when the episode ends."""
+    """The right choice was also physically achieved when the episode ends."""
 
     name: str = "task_success"
 
     def __call__(self, record, target: Target | None) -> Score:
-        outcome = pick_outcome(record, target)
-        return Score(float(outcome.success), outcome.category, _metadata(outcome))
+        result = grade(record, target)
+        return Score(float(result["success"]), result["category"], result)
 
 
 @dataclass(frozen=True)
-class GraspGivenCorrectSelection:
-    """Pick success among episodes with a correct selection; abstains otherwise."""
+class AchievedGivenCorrectChoice:
+    """Physical success among episodes with a correct choice; abstains otherwise."""
 
-    name: str = "grasp_given_correct_selection"
+    name: str = "achieved_given_correct_choice"
 
     def __call__(self, record, target: Target | None) -> Score:
-        outcome = pick_outcome(record, target)
-        if not outcome.selection_correct:
-            return Score(None, outcome.category, _metadata(outcome))
-        return Score(float(outcome.success), outcome.category, _metadata(outcome))
+        result = grade(record, target)
+        if not result["choice_correct"]:
+            return Score(None, result["category"], result)
+        return Score(float(result["success"]), result["category"], result)
 
 
-PICK_SCORERS = (SelectionCorrect(), TaskSuccess(), GraspGivenCorrectSelection())
+SCORERS = (ChoiceCorrect(), TaskSuccess(), AchievedGivenCorrectChoice())

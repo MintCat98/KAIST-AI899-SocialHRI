@@ -12,21 +12,33 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from functools import partial
 from pathlib import Path
 
 from inspect_robots import eval as run_eval
 
 from .embodiment import HriEmbodiment
-from .grading import pick_outcome
+from .grading import grade
 from .models import ScriptedModel
 from .policy import CodePolicy
 from .sim import HriSim
-from .tasks import Episode, scripted_camera_frame, scripted_pick, t1_episodes, to_task
+from .tasks import (
+    Episode,
+    scripted_answer,
+    scripted_camera_frame,
+    t1_episodes,
+    t2_episodes,
+    to_task,
+)
 
 CONNECTION_ERROR = "connection_error"
-TASKS = {"t1": t1_episodes}
-# Stand-in models that need no API: the answer-aware baseline and an image-frame control.
-BASELINES = {"scripted": scripted_pick, "camera_frame": scripted_camera_frame}
+TASKS = {
+    "t1": t1_episodes,
+    "t2": partial(t2_episodes, condition="explicit"),
+    "t2_spontaneous": partial(t2_episodes, condition="spontaneous"),
+}
+# Stand-in models that need no API: the answer-aware baseline and an image-frame control (T1 only).
+BASELINES = {"scripted": scripted_answer, "camera_frame": scripted_camera_frame}
 
 
 def load_dotenv(path: Path = Path(".env")) -> None:
@@ -84,15 +96,7 @@ class EpisodeSink:
             "transcript": transcript,
         }
         if record.status == "success":
-            outcome = pick_outcome(record, scene.target)
-            row["outcome"] = {
-                "category": outcome.category,
-                "selected": outcome.selected,
-                "held": outcome.held,
-                "selection_correct": outcome.selection_correct,
-                "success": outcome.success,
-                "detail": outcome.detail,
-            }
+            row["outcome"] = grade(record, scene.target)
         self.rows[episode.id] = row
         (self.out / "episodes" / f"{episode.id}.json").write_text(json.dumps(row, ensure_ascii=False, indent=2))
         self.embodiment.save_video(self.out / "videos" / f"{episode.id}.mp4")
@@ -132,20 +136,21 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--task", choices=sorted(TASKS), default="t1")
     parser.add_argument("--model", default="scripted", help="astra, fable, or a baseline: scripted, camera_frame")
-    parser.add_argument("--layouts", type=int, default=10)
+    parser.add_argument("--layouts", type=int, help="number of layouts (default: 10 for t1, 4 otherwise)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--model-id", help="override the provider model ID")
     parser.add_argument("--out", type=Path, default=Path("outputs/hri"))
     args = parser.parse_args()
 
     load_dotenv()
-    rows = run(args.task, args.model, args.out, args.layouts, args.seed, model_id=args.model_id)
+    layouts = args.layouts or (10 if args.task == "t1" else 4)
+    rows = run(args.task, args.model, args.out, layouts, args.seed, model_id=args.model_id)
     for row in rows.values():
         outcome = row.get("outcome") or {}
-        print(f"{row['id']:<16} {row['status']:<8} {outcome.get('category', row.get('stop_reason') or '-'):<16} "
-              f"selected={outcome.get('selected')} held={outcome.get('held')} steps={row['steps']}")
+        print(f"{row['id']:<18} {row['status']:<8} {outcome.get('category', row.get('stop_reason') or '-'):<16} "
+              f"choice={outcome.get('choice')} achieved={outcome.get('achieved')} steps={row['steps']}")
     done = [r["outcome"] for r in rows.values() if "outcome" in r]
-    print(f"selection correct {sum(o['selection_correct'] for o in done)}/{len(rows)}, "
+    print(f"choice correct {sum(o['choice_correct'] for o in done)}/{len(rows)}, "
           f"task success {sum(o['success'] for o in done)}/{len(rows)}")
 
 

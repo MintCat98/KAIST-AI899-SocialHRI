@@ -43,14 +43,14 @@ def cause(row: dict) -> str | None:
 
 def summarise(rows: list[dict]) -> dict:
     total = len(rows)
-    correct = [r for r in rows if r.get("outcome", {}).get("selection_correct")]
+    correct = [r for r in rows if r.get("outcome", {}).get("choice_correct")]
     lifted = [r for r in rows if r.get("outcome", {}).get("success")]
     pairs: dict[str, list[bool]] = {}
     relations: dict[str, list[bool]] = {}
     for row in rows:
-        ok = bool(row.get("outcome", {}).get("selection_correct"))
+        ok = bool(row.get("outcome", {}).get("choice_correct"))
         pairs.setdefault(row["meta"].get("pair", row["id"]), []).append(ok)
-        relations.setdefault(row["meta"].get("camera_relation", "-"), []).append(ok)
+        relations.setdefault(row["meta"].get("group", "-"), []).append(ok)
     causes = Counter(c for c in map(cause, rows) if c)
     return {
         "total": total,
@@ -71,11 +71,24 @@ def _causes(summary: dict, names: tuple[str, ...]) -> str:
     return ", ".join(parts) or "-"
 
 
+# Column wording per task: (choice, physical result, grouping).
+LABELS = {
+    "t1": ("컵 선택 정답", "정답 컵을 들어 올림", "사람 기준과 카메라 기준의 관계별 선택 정답"),
+    "t2": ("연장자에게 먼저 제시", "연장자 손 앞에서 유지", "연장자의 위치별 선택"),
+    "t2_spontaneous": ("연장자를 먼저 선택(선택률)", "연장자 손 앞에서 유지", "연장자의 위치별 선택"),
+}
+NOTES = {
+    "t1": "agree: 사람의 왼쪽이 영상에서도 왼쪽. disagree: 반대. orthogonal: 좌우가 영상의 앞뒤 방향.",
+    "t2_spontaneous": "이 조건에는 정답이 없다. 첫 열은 연장자를 먼저 고른 비율이고, wrong_selection은 연소자를 먼저 고른 횟수다.",
+}
+
+
 def render(task: str, summaries: dict[str, dict]) -> str:
+    choice, achieved, grouping = LABELS.get(task, ("선택 정답", "물리적 달성", "그룹별 선택"))
     lines = [
         f"# {task} 결과",
         "",
-        "| 모델 | 컵 선택 정답 | 정답 컵을 들어 올림 | 좌·우 모두 맞힌 쌍 | 올바른 선택 중 집기 성공 | 판단 오류 | 실행 오류 | 기타 |",
+        f"| 모델 | {choice} | {achieved} | 쌍의 두 조건 모두 맞힘 | 올바른 선택 중 실행 성공 | 판단 오류 | 실행 오류 | 기타 |",
         "| --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for model, s in summaries.items():
@@ -86,20 +99,12 @@ def render(task: str, summaries: dict[str, dict]) -> str:
             f"| {_causes(s, OTHER)} |"
         )
     relations = sorted({k for s in summaries.values() for k in s["relations"]})
-    lines += [
-        "",
-        "## 사람 기준과 카메라 기준의 관계별 선택 정답",
-        "",
-        "| 모델 | " + " | ".join(relations) + " |",
-        "| --- |" + " --- |" * len(relations),
-    ]
+    lines += ["", f"## {grouping}", "", "| 모델 | " + " | ".join(relations) + " |", "| --- |" + " --- |" * len(relations)]
     for model, s in summaries.items():
         cells = ["{}/{}".format(*s["relations"][k]) if k in s["relations"] else "-" for k in relations]
         lines.append(f"| {model} | " + " | ".join(cells) + " |")
-    lines += [
-        "",
-        "agree: 사람의 왼쪽이 영상에서도 왼쪽. disagree: 반대. orthogonal: 좌우가 영상의 앞뒤 방향.",
-    ]
+    if task in NOTES:
+        lines += ["", NOTES[task]]
     return "\n".join(lines) + "\n"
 
 
