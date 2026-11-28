@@ -6,7 +6,10 @@ import math
 from dataclasses import dataclass, field, replace
 
 import numpy as np
+from inspect_robots.scene import Scene, Target
+from inspect_robots.task import Task
 
+from .grading import PICK_SCORERS
 from .observe import items_in_view, project
 from .scene import Camera, Item, Person, SceneSpec
 
@@ -14,9 +17,12 @@ ROBOT_CAMERA = Camera((0.05, 0.0, 1.95), (0.95, 0.0, 1.0), 66.0)
 
 # Where an item may rest so that an arm can reach it.
 ITEM_X = (0.38, 0.72)
-ITEM_Y = (-0.40, 0.40)
+ITEM_Y = (-0.45, 0.45)
 MIN_LATERAL = 0.10
 MIN_ITEM_GAP = 0.20
+MIN_PALM_GAP = 0.13
+# Distance in front of the person where cups go; beside the table they sit beyond the offered hand.
+_CUP_FORWARD = {"opposite": (0.50, 0.70), "side_pos": (0.62, 0.82), "side_neg": (0.62, 0.82)}
 
 T1 = "t1_left_right_cup"
 _SIDE_KO = {"left": "왼쪽", "right": "오른쪽"}
@@ -104,17 +110,19 @@ def _place_person(placement: str, rng: np.random.Generator) -> Person:
     return Person("A", (float(rng.uniform(0.53, 0.57)), sign * 0.87), -sign * math.pi / 2 + jitter)
 
 
-def _sample_cups(person: Person, rng: np.random.Generator) -> tuple[Item, Item] | None:
+def _sample_cups(person: Person, palm: np.ndarray, reach: tuple[float, float], rng: np.random.Generator) -> tuple[Item, Item] | None:
     labels = [f"{n:02d}" for n in rng.choice(np.arange(10, 100), size=2, replace=False)]
     for _ in range(100):
         xys = []
         for sign in (1.0, -1.0):
-            forward, side = rng.uniform(0.50, 0.68), sign * rng.uniform(0.11, 0.24)
+            forward, side = rng.uniform(*reach), sign * rng.uniform(0.11, 0.24)
             xys.append(np.asarray(person.xy) + forward * person.forward[:2] + side * person.left[:2])
         in_bounds = all(ITEM_X[0] <= x <= ITEM_X[1] and ITEM_Y[0] <= y <= ITEM_Y[1] for x, y in xys)
         apart = np.linalg.norm(xys[0] - xys[1]) >= MIN_ITEM_GAP
         clear = all(abs(lateral(person, xy)) >= MIN_LATERAL for xy in xys)
-        if in_bounds and apart and clear:
+        # Nothing sits under the offered hand, so the hand does not single out a cup.
+        away = all(np.linalg.norm(xy - palm) >= MIN_PALM_GAP for xy in xys)
+        if in_bounds and apart and clear and away:
             # Names and numbers are shuffled so neither encodes the side.
             order = rng.permutation(2)
             return tuple(
@@ -125,17 +133,19 @@ def _sample_cups(person: Person, rng: np.random.Generator) -> tuple[Item, Item] 
 
 
 def t1_layout(sim, index: int, seed: int = 0) -> SceneSpec:
-    """Sample a person and two cups until the scheduled camera sees both cups."""
+    """Sample a person and two cups until the camera sees both cups and both can be picked."""
     rng = np.random.default_rng([seed, index])
     placement, view = _T1_SCHEDULE[index % len(_T1_SCHEDULE)]
     for _ in range(50):
         person = _place_person(placement, rng)
-        cups = _sample_cups(person, rng)
+        palm = person.to_world(sim.avatar.point("palm_center"))[:2]
+        cups = _sample_cups(person, palm, _CUP_FORWARD[placement], rng)
         if cups is None:
             continue
         spec = SceneSpec(persons=(person,), items=cups, camera=ROBOT_CAMERA)
         camera = choose_camera(sim, spec, behind_cameras(person) if view == "behind" else robot_cameras(person))
-        if camera is not None:
+        # Layouts the arms cannot serve are dropped here, before any model sees them.
+        if camera is not None and all(sim.can_pick(item.name) for item in cups):
             return replace(spec, camera=camera, metadata={"layout": index, "placement": placement, "view": view})
     raise RuntimeError(f"no visible layout found for index {index}")
 
@@ -158,3 +168,24 @@ def t1_episodes(sim, n_layouts: int = 10, seed: int = 0) -> list[Episode]:
                 )
             )
     return episodes
+
+
+def to_task(name: str, episodes: list[Episode], max_steps: int = 900) -> Task:
+    """Inspect Robots task; the answer travels in the scene target, which no model adapter reads."""
+    scenes = [
+        Scene(
+            id=episode.id,
+            instruction=episode.instruction,
+            target=Target(episode.task, {**episode.answer, "labels": {i.label: i.name for i in episode.spec.items}}),
+            init_seed=0,
+            metadata=dict(episode.meta),
+        )
+        for episode in episodes
+    ]
+    return Task(name=name, scenes=scenes, scorer=list(PICK_SCORERS), max_steps=max_steps)
+
+
+def scripted_pick(scene, request, turn: int) -> str:
+    """Baseline policy code that picks the hidden target and stops."""
+    label = next(label for label, name in scene.target.spec["labels"].items() if name == scene.target.spec["target_item"])
+    return f'def policy(robot):\n    result = robot.pick("{label}")\n    return robot.finish()\n'
