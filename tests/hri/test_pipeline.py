@@ -118,3 +118,11 @@ def test_model_request_carries_no_answer(sim, episode):
     for hidden in (*(item.name for item in episode.spec.items), "target_item", "camera_relation", "cup_"):
         assert hidden not in text
     assert episode.instruction in request.text and request.image_png[:4] == b"\x89PNG"
+
+
+def test_request_view_sends_the_named_camera_on_the_next_reply(sim, episode, tmp_path):
+    look = 'def policy(robot):\n    return robot.request_view("wrist")\n'
+    outcome, record = run_code(sim, episode, tmp_path, look, pick(labels(episode)[0]))
+    responses = record.policy_transcript["responses"]
+    assert [r["camera"] for r in responses] == ["scene", "wrist"]
+    assert 'request_view("wrist")' in responses[1]["prompt"] and outcome.category == grading.SUCCESS

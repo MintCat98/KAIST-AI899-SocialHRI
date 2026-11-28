@@ -81,7 +81,7 @@ def convert(source: Path, out: Path, handle_end: str) -> dict:
         profile.append([round(float((lo + hi) / 2), 4), round(float(part[:, 1].min()), 4), round(float(part[:, 1].max()), 4)])
     meta = {
         "source": f"{BASE_URL}/{source.parent.name}_google_16k.tgz",
-        "license": "YCB Object and Model Set (CC BY 4.0)",
+        "license": "YCB Object and Model Set; see the YCB download page for terms",
         "frame": "x: long axis with the handle at -x, z: thin axis, origin: bounding-box centre",
         "half_extent": [round(float(v), 4) for v in (aligned.max(axis=0) - aligned.min(axis=0)) / 2],
         "width_profile": profile,
