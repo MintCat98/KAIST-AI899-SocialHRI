@@ -16,3 +16,4 @@ wandb/
 data/
 .python-version
 node_modules
+.env
