@@ -1,6 +1,7 @@
-"""Skill planners: turn a skill call into a trajectory of desired joint positions.
+"""Skill planners: turn a skill call into a trajectory of joint targets.
 
 Layout: [left joint1..6, left gripper, right joint1..6, right gripper], gripper 1=open.
+Every path is checked against the person, the table, the other arm and the other objects.
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ _SEEDS = (
     (-0.6, 1.2, 1.4, -0.3, 0.0, 0.0),
     (0.0, 0.6, 1.2, 0.6, 0.0, 0.0),
 )
+_AZIMUTH_OFFSETS = (0.0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, 1.75, -1.75, 2.4, -2.4, math.pi)
 
 
 class SkillError(Exception):
@@ -60,6 +62,14 @@ GRASPS = {
 }
 
 
+@dataclass(frozen=True)
+class PickPlan:
+    side: str
+    transit: list[np.ndarray]
+    approach: list[np.ndarray]
+    lift: list[np.ndarray]
+
+
 def grasp_rotation(azimuth: float, tilt: float, flip: bool = False) -> np.ndarray:
     """Site frame whose z (approach) leans `tilt` from straight down toward `azimuth`.
 
@@ -76,47 +86,62 @@ def _smooth(t: np.ndarray) -> np.ndarray:
     return t * t * (3.0 - 2.0 * t)
 
 
+def _rotate_xy(vector, yaw: float) -> np.ndarray:
+    c, s = math.cos(yaw), math.sin(yaw)
+    return np.array([c * vector[0] - s * vector[1], s * vector[0] + c * vector[1]])
+
+
+def _yaw_matrix(angle: float) -> np.ndarray:
+    c, s = math.cos(angle), math.sin(angle)
+    return np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]])
+
+
+def _rotation_angle(rot0: np.ndarray, rot1: np.ndarray) -> float:
+    quat, vel = np.zeros(4), np.zeros(3)
+    mujoco.mju_mat2Quat(quat, (rot1 @ rot0.T).ravel())
+    mujoco.mju_quat2Vel(vel, quat, 1.0)
+    return float(np.linalg.norm(vel))
+
+
 class Skills:
     def __init__(self, model: mujoco.MjModel):
+        self.model = model
         self.kin = {side: ArmKinematics(model, side) for side in SIDES}
         self.home = np.zeros(14)
         for side in SIDES:
             self.home[ARM[side]] = HOME_Q
             self.home[GRIP[side]] = OPEN
         self.held_side: str | None = None
+        self.held_body: int | None = None
 
-    def reset(self) -> None:
-        self.held_side = None
+    def sync(self, qpos: np.ndarray) -> None:
+        """Give the planners the current world state (object poses, both arms)."""
+        for kin in self.kin.values():
+            kin.sync(qpos)
 
-    # -- trajectory helpers -------------------------------------------------
+    def release(self) -> None:
+        self.held_side, self.held_body = None, None
 
-    def _start(self, state: np.ndarray) -> np.ndarray:
-        """Measured state turned into a command: the holding gripper keeps squeezing."""
-        start = np.array(state, dtype=float)
-        for side in SIDES:
-            start[GRIP[side]] = CLOSED if side == self.held_side else OPEN
-        return start
+    def is_holding(self, state: np.ndarray) -> bool:
+        return self.held_side is not None and float(state[GRIP[self.held_side]]) > HELD_GRIP_MIN
 
-    def _joint_move(self, start: np.ndarray, side: str, q: np.ndarray, grip: float | None = None) -> list[np.ndarray]:
-        target = start.copy()
-        target[ARM[side]] = q
-        if grip is not None:
-            target[GRIP[side]] = grip
-        steps = max(3, math.ceil(np.abs(target[ARM[side]] - start[ARM[side]]).max() / JOINT_STEP))
-        return [start + s * (target - start) for s in _smooth(np.linspace(0.0, 1.0, steps + 1)[1:])]
+    # -- path helpers -----------------------------------------------------------
 
-    def _hold(self, start: np.ndarray, steps: int, side: str | None = None, grip: float | None = None) -> list[np.ndarray]:
-        action = start.copy()
-        if side is not None and grip is not None:
-            action[GRIP[side]] = grip
-        return [action.copy() for _ in range(steps)]
+    def _joint_path(self, q0: np.ndarray, q1: np.ndarray) -> list[np.ndarray]:
+        q0, q1 = np.asarray(q0, dtype=float), np.asarray(q1, dtype=float)
+        steps = max(3, math.ceil(np.abs(q1 - q0).max() / JOINT_STEP))
+        return [q0 + s * (q1 - q0) for s in _smooth(np.linspace(0.0, 1.0, steps + 1)[1:])]
 
     def _line(self, side: str, q_start: np.ndarray, pos0, pos1, rot0, rot1=None) -> list[np.ndarray] | None:
         """Joint path following a straight Cartesian segment, or None if IK breaks along it."""
         kin = self.kin[side]
         rot1 = rot0 if rot1 is None else rot1
-        steps = max(2, math.ceil(np.linalg.norm(np.subtract(pos1, pos0)) / CARTESIAN_STEP))
-        quat0, quat1, quat = np.zeros(4), np.zeros(4), np.zeros(4)
+        steps = max(
+            2,
+            math.ceil(np.linalg.norm(np.subtract(pos1, pos0)) / CARTESIAN_STEP),
+            math.ceil(_rotation_angle(rot0, rot1) / JOINT_STEP),
+        )
+        quat0, quat1 = np.zeros(4), np.zeros(4)
         mujoco.mju_mat2Quat(quat0, rot0.ravel())
         mujoco.mju_mat2Quat(quat1, rot1.ravel())
         if quat0 @ quat1 < 0:
@@ -133,122 +158,155 @@ class Skills:
             q = nxt
         return path
 
-    def _follow(self, start: np.ndarray, side: str, path: list[np.ndarray]) -> list[np.ndarray]:
+    def _free(self, side: str, path: list[np.ndarray], ignore: frozenset[int] = frozenset(), gripper_open: bool = True) -> bool:
+        kin = self.kin[side]
+        return not any(kin.collides(q, ignore, gripper_open) for q in (*path[::3], path[-1]))
+
+    def _transit(self, side: str, q_now: np.ndarray, q_goal: np.ndarray) -> list[np.ndarray] | None:
+        """Collision-free joint path to `q_goal`: direct, else along a straight tool line."""
+        direct = self._joint_path(q_now, q_goal)
+        if self._free(side, direct):
+            return direct
+        kin = self.kin[side]
+        pos0, rot0 = kin.fk(q_now)
+        pos1, rot1 = kin.fk(q_goal)
+        line = self._line(side, q_now, pos0, pos1, rot0, rot1)
+        if line is not None and np.abs(line[-1] - q_goal).max() < 0.05 and self._free(side, line):
+            return line
+        return None
+
+    def _actions(self, start: np.ndarray, side: str, path: list[np.ndarray], grip: float) -> list[np.ndarray]:
         actions = []
         for q in path:
-            action = (actions[-1] if actions else start).copy()
+            action = start.copy()
             action[ARM[side]] = q
+            action[GRIP[side]] = grip
             actions.append(action)
         return actions
 
-    # -- skills -------------------------------------------------------------
-
-    def go_home(self, state: np.ndarray) -> list[np.ndarray]:
-        actions, cur = [], self._start(state)
+    def _command(self, state: np.ndarray) -> np.ndarray:
+        """Measured state turned into a command: the holding gripper keeps squeezing."""
+        command = np.array(state, dtype=float)
         for side in SIDES:
-            if side != self.held_side:
-                actions += self._joint_move(cur, side, self.home[ARM[side]], OPEN)
-                cur = actions[-1]
-        return actions
+            command[GRIP[side]] = CLOSED if side == self.held_side else OPEN
+        return command
 
-    def _plan_grasp(self, side: str, q_now: np.ndarray, pos: np.ndarray, yaw: float, grasp: Grasp):
-        kin = self.kin[side]
-        c, s = math.cos(yaw), math.sin(yaw)
-        target = pos + [c * grasp.offset[0] - s * grasp.offset[1], s * grasp.offset[0] + c * grasp.offset[1], grasp.offset[2]]
-        clear = None
-        if grasp.keep_clear is not None:
-            clear = np.array([c * grasp.keep_clear[0] - s * grasp.keep_clear[1], s * grasp.keep_clear[0] + c * grasp.keep_clear[1]])
-        toward = math.atan2(target[1] - kin.base_pos[1], target[0] - kin.base_pos[0])
-        offsets = [0.0, 0.35, -0.35, 0.7, -0.7, 1.05, -1.05, 1.4, -1.4, 1.75, -1.75, 2.4, -2.4, math.pi]
-        seeds = (q_now, *_SEEDS)
-        for tilt_deg in grasp.tilts_deg:
-            tilt = math.radians(tilt_deg)
-            for offset in offsets:
-                azimuth = toward + offset
-                heading = np.array([math.cos(azimuth), math.sin(azimuth)])
-                closing = np.array([-heading[1], heading[0]])
-                # Fingers must not land on the handle, and a leaning gripper must not come in over it.
-                if clear is not None and (
-                    abs(clear @ closing) > 0.5 or (tilt_deg >= 30.0 and clear @ heading < 0.2)
-                ):
-                    continue
-                for flip in (False, True):
-                    rot = grasp_rotation(azimuth, tilt, flip)
-                    grasp_at = target - rot @ PAD_CENTRE
-                    pre = grasp_at - PREGRASP_BACKOFF * rot[:, 2] + [0.0, 0.0, 0.02]
-                    q_pre = kin.solve_any(pre, rot, seeds)
-                    if q_pre is None:
-                        continue
-                    approach = self._line(side, q_pre, pre, grasp_at, rot)
-                    if approach is None:
-                        continue
-                    lift = self._line(side, approach[-1], grasp_at, grasp_at + [0.0, 0.0, LIFT_HEIGHT], rot)
-                    if lift is not None:
-                        return q_pre, approach, lift
-        return None
+    @staticmethod
+    def _settle(actions: list[np.ndarray]) -> list[np.ndarray]:
+        return [actions[-1].copy() for _ in range(SETTLE_STEPS)]
 
-    def pick(self, state: np.ndarray, pos, yaw: float, kind: str, variant: int = 0, arm: str = "auto") -> list[np.ndarray]:
-        if self.held_side is not None:
-            raise SkillError("already holding an object")
-        grasps = GRASPS[kind]
-        if not 0 <= variant < len(grasps):
-            raise SkillError(f"grasp_variant must be in 0..{len(grasps) - 1} for this object")
+    # -- pick ---------------------------------------------------------------------
+
+    def plan_pick(self, state: np.ndarray, pos, yaw: float, kind: str, variant: int = 0, arm: str = "auto") -> PickPlan | None:
+        """Search grasp candidates for a collision-free approach and lift. No side effects."""
+        grasp = GRASPS[kind][variant]
         pos = np.asarray(pos, dtype=float)
+        target = pos + [*_rotate_xy(grasp.offset[:2], yaw), grasp.offset[2]]
+        clear = None if grasp.keep_clear is None else _rotate_xy(grasp.keep_clear, yaw)
         sides = [arm] if arm in SIDES else sorted(SIDES, key=lambda s: abs(self.kin[s].base_pos[1] - pos[1]))
         for side in sides:
-            plan = self._plan_grasp(side, state[ARM[side]], pos, yaw, grasps[variant])
-            if plan is None:
-                continue
-            q_pre, approach, lift = plan
-            actions = self._joint_move(self._start(state), side, q_pre, OPEN)
-            actions += self._hold(actions[-1], SETTLE_STEPS)
-            actions += self._follow(actions[-1], side, approach)
-            actions += self._hold(actions[-1], SETTLE_STEPS)
-            actions += self._hold(actions[-1], GRIP_STEPS, side, CLOSED)
-            actions += self._follow(actions[-1], side, lift)
-            actions += self._hold(actions[-1], SETTLE_STEPS)
-            self.held_side = side
-            return actions
-        raise SkillError("no reachable grasp for this object")
+            kin = self.kin[side]
+            q_now = np.asarray(state[ARM[side]], dtype=float)
+            toward = math.atan2(target[1] - kin.base_pos[1], target[0] - kin.base_pos[0])
+            for tilt_deg in grasp.tilts_deg:
+                for offset in _AZIMUTH_OFFSETS:
+                    azimuth = toward + offset
+                    heading = np.array([math.cos(azimuth), math.sin(azimuth)])
+                    closing = np.array([-heading[1], heading[0]])
+                    # Fingers must not land on the handle, and a leaning gripper must not come in over it.
+                    if clear is not None and (abs(clear @ closing) > 0.5 or (tilt_deg >= 30.0 and clear @ heading < 0.2)):
+                        continue
+                    for flip in (False, True):
+                        plan = self._try_grasp(side, q_now, target, grasp_rotation(azimuth, math.radians(tilt_deg), flip))
+                        if plan is not None:
+                            return plan
+        return None
 
-    def _held_pose(self, state: np.ndarray) -> tuple[str, ArmKinematics, np.ndarray, np.ndarray, np.ndarray]:
+    def _try_grasp(self, side: str, q_now: np.ndarray, target: np.ndarray, rot: np.ndarray) -> PickPlan | None:
+        kin = self.kin[side]
+        grasp_at = target - rot @ PAD_CENTRE
+        pre = grasp_at - PREGRASP_BACKOFF * rot[:, 2] + [0.0, 0.0, 0.02]
+        q_pre = kin.solve_any(pre, rot, (q_now, *_SEEDS))
+        if q_pre is None or kin.collides(q_pre):
+            return None
+        approach = self._line(side, q_pre, pre, grasp_at, rot)
+        if approach is None or not self._free(side, approach):
+            return None
+        lift = self._line(side, approach[-1], grasp_at, grasp_at + [0.0, 0.0, LIFT_HEIGHT], rot)
+        if lift is None:
+            return None
+        transit = self._transit(side, q_now, q_pre)
+        if transit is None:
+            return None
+        return PickPlan(side, transit, approach, lift)
+
+    def pick(
+        self,
+        state: np.ndarray,
+        pos,
+        yaw: float,
+        kind: str,
+        variant: int = 0,
+        arm: str = "auto",
+        body: int | None = None,
+    ) -> list[np.ndarray]:
+        if self.held_side is not None:
+            raise SkillError("already holding an object")
+        if not 0 <= variant < len(GRASPS[kind]):
+            raise SkillError(f"grasp_variant must be in 0..{len(GRASPS[kind]) - 1} for this object")
+        plan = self.plan_pick(state, pos, yaw, kind, variant, arm)
+        if plan is None:
+            raise SkillError("no reachable collision-free grasp for this object")
+        start, side = self._command(state), plan.side
+        actions = self._actions(start, side, plan.transit, OPEN)
+        actions += self._settle(actions)
+        actions += self._actions(start, side, plan.approach, OPEN)
+        actions += self._settle(actions)
+        actions += self._actions(start, side, [plan.approach[-1]] * GRIP_STEPS, CLOSED)
+        actions += self._actions(start, side, plan.lift, CLOSED)
+        actions += self._settle(actions)
+        self.held_side, self.held_body = side, body
+        return actions
+
+    # -- skills on a held object ----------------------------------------------------
+
+    def _held(self, state: np.ndarray):
         if self.held_side is None:
             raise SkillError("not holding an object")
         side = self.held_side
-        kin = self.kin[side]
-        q = state[ARM[side]].astype(float)
-        pos, rot = kin.fk(q)
-        return side, kin, q, pos, rot
+        q = np.asarray(state[ARM[side]], dtype=float)
+        pos, rot = self.kin[side].fk(q)
+        ignore = frozenset() if self.held_body is None else frozenset({self.held_body})
+        return side, q, pos, rot, ignore
 
     def rotate_held(self, state: np.ndarray, delta_yaw_deg: float) -> list[np.ndarray]:
         """Rotate the held object about the vertical axis through the finger pads."""
-        side, _, q, pos, rot = self._held_pose(state)
-        actions, cur_q, cur_rot, cur_pos = [], q, rot, pos
+        side, q, pos, rot, ignore = self._held(state)
         pivot = pos + rot @ PAD_CENTRE
         steps = max(1, math.ceil(abs(delta_yaw_deg) / 30.0))
-        for _ in range(steps):
-            angle = math.radians(delta_yaw_deg) / steps
-            c, s = math.cos(angle), math.sin(angle)
-            nxt_rot = np.array([[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]) @ cur_rot
+        path, cur_q, cur_pos, cur_rot = [], q, pos, rot
+        for i in range(1, steps + 1):
+            nxt_rot = _yaw_matrix(math.radians(delta_yaw_deg) * i / steps) @ rot
             nxt_pos = pivot - nxt_rot @ PAD_CENTRE
-            path = self._line(side, cur_q, cur_pos, nxt_pos, cur_rot, nxt_rot)
-            if path is None:
+            segment = self._line(side, cur_q, cur_pos, nxt_pos, cur_rot, nxt_rot)
+            if segment is None or not self._free(side, segment, ignore, gripper_open=False):
                 raise SkillError("rotation is out of reach for the arm holding the object")
-            path = [p for p in path for _ in range(3)]
-            actions += self._follow(actions[-1] if actions else self._start(state), side, path)
-            cur_q, cur_rot, cur_pos = path[-1], nxt_rot, nxt_pos
-        return actions + self._hold(actions[-1], SETTLE_STEPS)
+            path += segment
+            cur_q, cur_pos, cur_rot = segment[-1], nxt_pos, nxt_rot
+        actions = self._actions(self._command(state), side, path, CLOSED)
+        return actions + self._settle(actions)
 
     def present(self, state: np.ndarray, target) -> list[np.ndarray]:
         """Carry the finger pads to `target`, keeping the object orientation (tilt relaxed only if needed)."""
-        side, _, q, pos, rot = self._held_pose(state)
+        side, q, pos, rot, ignore = self._held(state)
         target = np.asarray(target, dtype=float)
-        heading = math.atan2(rot[1, 2], rot[0, 2]) if np.hypot(rot[0, 2], rot[1, 2]) > 1e-6 else None
         candidates = [rot]
-        if heading is not None:
+        if np.hypot(rot[0, 2], rot[1, 2]) > 1e-6:
+            heading = math.atan2(rot[1, 2], rot[0, 2])
             axis = np.array([-math.sin(heading), math.cos(heading), 0.0])
             for extra in (15.0, 30.0, -15.0, 45.0, -30.0):
                 quat, mat = np.zeros(4), np.zeros(9)
+                # Negative angle about this axis leans the approach further toward the heading.
                 mujoco.mju_axisAngle2Quat(quat, axis, -math.radians(extra))
                 mujoco.mju_quat2Mat(mat, quat)
                 candidates.append(mat.reshape(3, 3) @ rot)
@@ -259,11 +317,8 @@ class Skills:
             if rise is None:
                 continue
             carry = self._line(side, rise[-1] if rise else q, rise_to, goal, rot, final_rot)
-            if carry is None:
+            if carry is None or not self._free(side, rise + carry, ignore, gripper_open=False):
                 continue
-            actions = self._follow(self._start(state), side, rise + carry)
-            return actions + self._hold(actions[-1], SETTLE_STEPS)
+            actions = self._actions(self._command(state), side, rise + carry, CLOSED)
+            return actions + self._settle(actions)
         raise SkillError("presentation point is out of reach for the arm holding the object")
-
-    def is_holding(self, state: np.ndarray) -> bool:
-        return self.held_side is not None and float(state[GRIP[self.held_side]]) > HELD_GRIP_MIN

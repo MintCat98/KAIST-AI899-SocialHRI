@@ -14,6 +14,7 @@ from .scene import (
     Avatar,
     SceneSpec,
     build_scene_xml,
+    item_body,
     label_texture,
     load_avatar,
 )
@@ -88,6 +89,18 @@ class HriSim:
                 data.qpos[model.jnt_qposadr[joint]] = sign * state[GRIP[side]] * _FINGER_OPEN
         data.qvel[:] = 0.0
         mujoco.mj_forward(model, data)
+
+    def item_pose(self, name: str) -> tuple[np.ndarray, float]:
+        """World position and yaw of an item body."""
+        body = mujoco.mj_name2id(self.model, mujoco.mjtObj.mjOBJ_BODY, item_body(name))
+        rot = self.data.xmat[body].reshape(3, 3)
+        return self.data.xpos[body].copy(), float(np.arctan2(rot[1, 0], rot[0, 0]))
+
+    def can_pick(self, name: str) -> bool:
+        """Whether a collision-free pick of the item exists from the current state."""
+        self.skills.sync(self.data.qpos)
+        pos, yaw = self.item_pose(name)
+        return self.skills.plan_pick(self.state(), pos, yaw, self.spec.item(name).kind) is not None
 
     def state(self) -> np.ndarray:
         return np.asarray(self.env.get_state(), dtype=np.float64)

@@ -31,6 +31,34 @@ class ArmKinematics:
         self.site = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_SITE, f"{side}_grasp_site")
         base = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_BODY, f"{side}_arm")
         self.base_pos = model.body_pos[base].copy()
+        self._arm_bodies = {b for b in range(model.nbody) if self._descends_from(b, base)}
+        fingers = [mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, f"{side}_{f}_finger") for f in ("left", "right")]
+        self._finger_qadr = np.array([model.jnt_qposadr[j] for j in fingers])
+        self._finger_open = np.array([model.jnt_range[fingers[0], 1], model.jnt_range[fingers[1], 0]])
+
+    def _descends_from(self, body: int, root: int) -> bool:
+        while body > 0:
+            if body == root:
+                return True
+            body = self.model.body_parentid[body]
+        return False
+
+    def sync(self, qpos: np.ndarray) -> None:
+        """Copy the world state (objects, other arm) used for collision checks."""
+        self.data.qpos[:] = qpos
+
+    def collides(self, q: np.ndarray, ignore: frozenset[int] = frozenset(), gripper_open: bool = True) -> bool:
+        """True if this arm at `q` touches anything outside itself (other than `ignore` bodies)."""
+        self.data.qpos[self.qadr] = q
+        if gripper_open:
+            self.data.qpos[self._finger_qadr] = self._finger_open
+        mujoco.mj_fwdPosition(self.model, self.data)
+        for contact in self.data.contact[: self.data.ncon]:
+            b1, b2 = int(self.model.geom_bodyid[contact.geom1]), int(self.model.geom_bodyid[contact.geom2])
+            mine1, mine2 = b1 in self._arm_bodies, b2 in self._arm_bodies
+            if mine1 != mine2 and (b2 if mine1 else b1) not in ignore:
+                return True
+        return False
 
     def fk(self, q: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         self.data.qpos[self.qadr] = q
