@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 import abc_sim
 
+from .ik import SIDES
 from .scene import (
     POLICY_CAMERA,
     Avatar,
@@ -16,8 +17,10 @@ from .scene import (
     label_texture,
     load_avatar,
 )
+from .skills import ARM, GRIP, Skills
 
 ENV_TASK = "hri"
+_FINGER_OPEN = 0.0475
 SETTLE_STEPS = 15
 
 
@@ -45,6 +48,7 @@ class HriSim:
         self.avatar = avatar or load_avatar()
         self.env = None
         self.spec: SceneSpec | None = None
+        self.skills: Skills | None = None
         self._renderer: mujoco.Renderer | None = None
 
     @property
@@ -70,7 +74,20 @@ class HriSim:
                 _paint_label(self.model, label_texture(person.id), person.id)
         self.env.forget_arm_state()
         self.env.reset(seed=seed, randomize=False)
+        self.skills = Skills(self.model)
+        self._set_arm_state(self.skills.home)
         self.hold(SETTLE_STEPS)
+
+    def _set_arm_state(self, state: np.ndarray) -> None:
+        """Teleport both arms (used only at reset)."""
+        model, data = self.model, self.data
+        for side in SIDES:
+            data.qpos[self.skills.kin[side].qadr] = state[ARM[side]]
+            for finger, sign in (("left_finger", 1.0), ("right_finger", -1.0)):
+                joint = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_JOINT, f"{side}_{finger}")
+                data.qpos[model.jnt_qposadr[joint]] = sign * state[GRIP[side]] * _FINGER_OPEN
+        data.qvel[:] = 0.0
+        mujoco.mj_forward(model, data)
 
     def state(self) -> np.ndarray:
         return np.asarray(self.env.get_state(), dtype=np.float64)

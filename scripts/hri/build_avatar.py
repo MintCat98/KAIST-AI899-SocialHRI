@@ -162,10 +162,16 @@ def orient_hand(skel: Skeleton, side: str, fingers, thumb) -> None:
     skel.rotate_world(f"hand_{side}", frame(np.asarray(fingers, float), np.asarray(thumb, float)) @ rest.T)
 
 
+def rot_x(degrees: float) -> np.ndarray:
+    c, s = np.cos(np.radians(degrees)), np.sin(np.radians(degrees))
+    return np.array([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]])
+
+
 def apply_receive_pose(skel: Skeleton) -> None:
-    """Right hand offered palm-up near the body midline, left arm relaxed at the side."""
-    hips = skel.pos("hips")
-    reach(skel, "R", [-0.06, hips[1] + 0.02, 0.40])
+    """Leaning over the table, right hand offered palm-up near the midline, left arm relaxed."""
+    skel.rotate_world("spine", rot_x(26.0))
+    skel.rotate_world("neck", rot_x(-16.0))
+    reach(skel, "R", [-0.05, 0.90, 0.56])
     orient_hand(skel, "R", fingers=[0.0, -0.05, 1.0], thumb=[-1.0, 0.25, 0.0])
     aim_bone(skel, "upperarm_L", "forearm_L", [0.12, -1.0, 0.0])
     aim_bone(skel, "forearm_L", "hand_L", [0.08, -1.0, 0.10])

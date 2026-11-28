@@ -100,7 +100,7 @@ class SceneSpec:
     items: tuple[Item, ...]
     camera: Camera
     # Offset of the presentation point from the palm centre, in the avatar frame.
-    present_offset: tuple[float, float, float] = (0.06, 0.0, 0.12)
+    present_offset: tuple[float, float, float] = (0.0, 0.0, 0.11)
     metadata: dict = field(default_factory=dict)
 
     def person(self, person_id: str) -> Person:
