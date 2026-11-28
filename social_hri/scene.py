@@ -95,6 +95,14 @@ class Camera:
 
 
 @dataclass(frozen=True)
+class Prop:
+    """Fixed scenery the robot does not handle, e.g. a dish in front of a person."""
+
+    kind: str
+    xy: tuple[float, float]
+
+
+@dataclass(frozen=True)
 class SceneSpec:
     persons: tuple[Person, ...]
     items: tuple[Item, ...]
@@ -102,6 +110,7 @@ class SceneSpec:
     # Offset of the presentation point from the palm centre, in the avatar frame.
     present_offset: tuple[float, float, float] = (0.0, 0.0, 0.11)
     metadata: dict = field(default_factory=dict)
+    props: tuple[Prop, ...] = ()
 
     def person(self, person_id: str) -> Person:
         return next(p for p in self.persons if p.id == person_id)
@@ -305,6 +314,52 @@ def _add_resting(world: ET.Element, asset: ET.Element, item: Item) -> None:
         ET.SubElement(body, "site", name=item_site(item.name, name), pos=_fmt(pos), size="0.005", group=str(HIDDEN_GROUP))
 
 
+_WHITE, _RICE = "0.96 0.96 0.95 1", "0.98 0.98 0.94 1"
+# Dishes built from primitives: (geom type, position above the table, size, rgba).
+FOODS = {
+    # A dark bowl heaped with white rice.
+    "rice": {
+        "footprint": (0.072, 0.04),
+        "geoms": (
+            ("cylinder", (0.0, 0.0, 0.026), (0.072, 0.026), "0.10 0.14 0.32 1"),
+            ("cylinder", (0.0, 0.0, 0.053), (0.064, 0.002), _RICE),
+            ("ellipsoid", (0.0, 0.0, 0.055), (0.060, 0.060, 0.024), _RICE),
+        ),
+    },
+    # A white plate with a steak, broccoli and carrots.
+    "steak": {
+        "footprint": (0.11, 0.02),
+        "geoms": (
+            ("cylinder", (0.0, 0.0, 0.005), (0.11, 0.005), _WHITE),
+            ("ellipsoid", (-0.02, -0.01, 0.022), (0.055, 0.036, 0.013), "0.40 0.20 0.11 1"),
+            ("box", (-0.02, -0.01, 0.034), (0.030, 0.003, 0.002), "0.20 0.09 0.05 1"),
+            ("box", (-0.02, 0.005, 0.034), (0.026, 0.003, 0.002), "0.20 0.09 0.05 1"),
+            ("sphere", (0.055, 0.035, 0.024), (0.016,), "0.16 0.46 0.18 1"),
+            ("sphere", (0.070, 0.010, 0.024), (0.015,), "0.18 0.50 0.20 1"),
+            ("sphere", (0.045, 0.058, 0.022), (0.013,), "0.16 0.46 0.18 1"),
+            ("capsule", (0.045, -0.045, 0.018), (0.008, 0.022), "0.93 0.48 0.10 1"),
+            ("capsule", (0.065, -0.030, 0.018), (0.008, 0.020), "0.93 0.48 0.10 1"),
+        ),
+    },
+}
+
+
+def _add_prop(world: ET.Element, index: int, prop: Prop) -> None:
+    # The body name is neutral so nothing downstream can read the dish from it.
+    body = ET.SubElement(world, "body", name=f"prop_{index}", pos=_fmt([*prop.xy, TABLE_Z]))
+    food = FOODS[prop.kind]
+    for kind, pos, size, rgba in food["geoms"]:
+        attrs = {"type": kind, "pos": _fmt(pos), "size": _fmt(size), "rgba": rgba}
+        if kind == "capsule":
+            attrs["euler"] = "0 1.5708 0.6"
+        ET.SubElement(body, "geom", attrs, contype="0", conaffinity="0", group="2")
+    radius, half_height = food["footprint"]
+    ET.SubElement(
+        body, "geom", type="cylinder", pos=_fmt([0, 0, half_height]), size=_fmt([radius, half_height]),
+        group="3", rgba="0 0 0 0",
+    )
+
+
 def build_scene_xml(spec: SceneSpec, avatar: Avatar | None = None) -> str:
     """Return MJCF for the spec; load it with cwd=MODELS_DIR (env.reload_from_xml does)."""
     avatar = avatar or load_avatar()
@@ -332,6 +387,8 @@ def build_scene_xml(spec: SceneSpec, avatar: Avatar | None = None) -> str:
     _add_avatar_assets(asset, avatar)
     for person in spec.persons:
         _add_person(world, asset, person, avatar, spec)
+    for index, prop in enumerate(spec.props):
+        _add_prop(world, index, prop)
     for item in spec.items:
         if item.kind in RESTING_KINDS:
             _add_resting(world, asset, item)

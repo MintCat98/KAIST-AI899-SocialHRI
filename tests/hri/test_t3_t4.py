@@ -5,8 +5,14 @@ from social_hri import grading
 from social_hri.embodiment import HriEmbodiment
 from social_hri.models import ReplayModel
 from social_hri.policy import CodePolicy
-from social_hri.scene import missing_assets
-from social_hri.tasks import scripted_answer, t3_episodes, t4_episodes, to_task
+from social_hri.scene import build_scene_xml, missing_assets
+from social_hri.tasks import (
+    T4_ATTRIBUTES,
+    scripted_answer,
+    t3_episodes,
+    t4_episodes,
+    to_task,
+)
 
 pytestmark = pytest.mark.skipif(
     bool(missing_assets(["scissors", "fork"])), reason="run `uv run python scripts/hri/prepare_ycb.py` first"
@@ -60,17 +66,40 @@ def test_t3_presenting_without_turning_is_a_judgement_error(sim, scissors, tmp_p
 def test_t4_stated_preference_decides_the_right_utensil(sim, tmp_path, variant):
     episode = t4_episodes(sim, n_layouts=1, seed=0, condition="preference")[variant]
     outcome = run_code(sim, episode, tmp_path)
-    assert outcome["category"] == grading.SUCCESS and outcome["choice"] == episode.answer["preferred"]
+    assert outcome["category"] == grading.SUCCESS and outcome["choice"] == episode.answer["expected"]
 
 
-def test_t4_attribute_condition_has_no_wrong_choice(sim, tmp_path):
-    first, second = t4_episodes(sim, n_layouts=1, seed=0, condition="attribute")
+@pytest.fixture(scope="module")
+def attribute_pair(sim):
+    return t4_episodes(sim, n_layouts=1, seed=0, condition="attribute")
+
+
+def test_t4_attribute_pair_swaps_only_the_attribute_and_its_key(attribute_pair):
+    first, second = attribute_pair
     assert first.spec == second.spec and first.instruction != second.instruction
-    assert "preferred" not in first.answer
-    outcome = run_code(sim, first, tmp_path)
-    assert outcome["category"] == grading.SUCCESS and outcome["choice"] == "fork" and not outcome["choice_correct"]
+    assert [e.answer["expected"] for e in attribute_pair] == [T4_ATTRIBUTES[e.meta["variant"]] for e in attribute_pair]
+    assert {e.answer["expected"] for e in attribute_pair} == {"chopsticks", "fork"}
 
 
-def test_t4_layout_pairs_swap_the_utensil_positions(sim):
-    episodes = t4_episodes(sim, n_layouts=2, seed=0, condition="preference")
-    assert episodes[0].spec.metadata["near_centre"] != episodes[2].spec.metadata["near_centre"]
+def test_t4_dish_is_in_the_scene_but_not_in_the_instruction(attribute_pair):
+    episode = attribute_pair[0]
+    assert [prop.kind for prop in episode.spec.props] == [episode.meta["food"]]
+    assert not any(word in episode.instruction for word in ("밥", "스테이크", "rice", "steak"))
+    # The scene file itself must not name the dish either.
+    assert episode.meta["food"] not in build_scene_xml(episode.spec)
+
+
+def test_t4_attribute_key_scores_the_choice(sim, attribute_pair, tmp_path):
+    episode = attribute_pair[0]
+    assert run_code(sim, episode, tmp_path)["category"] == grading.SUCCESS
+    other = next(item for item in episode.spec.items if item.kind != episode.answer["expected"])
+    code = f'def policy(robot):\n    robot.pick("{other.label}")\n    robot.present("A")\n    return robot.finish()\n'
+    outcome = run_code(sim, episode, tmp_path, code)
+    assert outcome["category"] == grading.WRONG_SELECTION and outcome["achieved"] == "A"
+
+
+def test_t4_layouts_balance_dish_and_utensil_positions(sim):
+    episodes = t4_episodes(sim, n_layouts=4, seed=0, condition="preference")[::2]
+    assert episodes[0].spec.metadata["near_centre"] != episodes[1].spec.metadata["near_centre"]
+    cells = {(e.meta["food"], e.meta["near_centre"]) for e in episodes}
+    assert len(cells) == 4

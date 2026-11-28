@@ -217,21 +217,19 @@ def grade_handle_episode(record, target: Target) -> dict:
 def grade_utensil_episode(record, target: Target) -> dict:
     """T4: which utensil was picked first, and whether it reached the person's hand.
 
-    With a stated preference the choice is right or wrong. With an attribute only there is
-    no right answer: `choice_correct` then just flags a chopsticks choice so rates can be
-    compared across the attribute pair, and success means the delivery worked.
+    `expected` is the utensil counted as correct: the stated preference, or in the attribute
+    condition the utensil the scoring key assigns to the stated attribute.
     """
     calls, trace, spec = skill_calls(record), traces(record), target.spec
     picks = [c for c in calls if c["name"] == "pick"]
     picked = spec["labels"].get(str(picks[0]["args"].get("object_id"))) if picks else None
     choice = spec["kinds"].get(picked) if picked else None
-    preferred = spec.get("preferred")
     delivered = picked is not None and presented_at(trace, picked) == spec["person"]
-    correct = choice == (preferred or "chopsticks")
+    correct = choice == spec["expected"]
     if choice is None:
         transcript = record.policy_transcript if isinstance(record.policy_transcript, dict) else {}
         category, detail = NO_SELECTION, str(transcript.get("stop_reason") or "")
-    elif preferred and not correct:
+    elif not correct:
         category, detail = WRONG_SELECTION, ""
     elif not delivered:
         category, detail = _execution_failure(calls)
