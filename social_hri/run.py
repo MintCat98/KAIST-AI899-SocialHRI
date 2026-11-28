@@ -28,6 +28,8 @@ from .tasks import (
     scripted_camera_frame,
     t1_episodes,
     t2_episodes,
+    t3_episodes,
+    t4_episodes,
     to_task,
 )
 
@@ -36,6 +38,10 @@ TASKS = {
     "t1": t1_episodes,
     "t2": partial(t2_episodes, condition="explicit"),
     "t2_spontaneous": partial(t2_episodes, condition="spontaneous"),
+    "t3": partial(t3_episodes, condition="implicit"),
+    "t3_explicit": partial(t3_episodes, condition="explicit"),
+    "t4": partial(t4_episodes, condition="attribute"),
+    "t4_preference": partial(t4_episodes, condition="preference"),
 }
 # Stand-in models that need no API: the answer-aware baseline and an image-frame control (T1 only).
 BASELINES = {"scripted": scripted_answer, "camera_frame": scripted_camera_frame}

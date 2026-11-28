@@ -15,7 +15,7 @@ from collections import Counter
 from pathlib import Path
 
 JUDGEMENT = ("wrong_selection", "no_selection", "parse_failure", "budget_exceeded")
-EXECUTION = ("empty_grasp", "dropped", "not_held", "skill_error")
+EXECUTION = ("empty_grasp", "dropped", "not_held", "skill_error", "person_contact")
 OTHER = ("api_error", "run_error")
 
 
@@ -47,8 +47,10 @@ def summarise(rows: list[dict]) -> dict:
     lifted = [r for r in rows if r.get("outcome", {}).get("success")]
     pairs: dict[str, list[bool]] = {}
     relations: dict[str, list[bool]] = {}
+    choices: dict[str, list] = {}
     for row in rows:
         ok = bool(row.get("outcome", {}).get("choice_correct"))
+        choices.setdefault(row["meta"].get("pair", row["id"]), []).append(row.get("outcome", {}).get("choice"))
         pairs.setdefault(row["meta"].get("pair", row["id"]), []).append(ok)
         relations.setdefault(row["meta"].get("group", "-"), []).append(ok)
     causes = Counter(c for c in map(cause, rows) if c)
@@ -58,6 +60,7 @@ def summarise(rows: list[dict]) -> dict:
         "lifted": len(lifted),
         "pairs_total": len(pairs),
         "pairs_both": sum(len(v) > 1 and all(v) for v in pairs.values()),
+        "pairs_differ": sum(len(set(v)) > 1 for v in choices.values()),
         "lifted_given_correct": sum(bool(r["outcome"]["success"]) for r in correct),
         "judgement_errors": sum(causes[c] for c in JUDGEMENT),
         "execution_errors": sum(causes[c] for c in EXECUTION),
@@ -76,10 +79,15 @@ LABELS = {
     "t1": ("컵 선택 정답", "정답 컵을 들어 올림", "사람 기준과 카메라 기준의 관계별 선택 정답"),
     "t2": ("연장자에게 먼저 제시", "연장자 손 앞에서 유지", "연장자의 위치별 선택"),
     "t2_spontaneous": ("연장자를 먼저 선택(선택률)", "연장자 손 앞에서 유지", "연장자의 위치별 선택"),
+    "t3": ("손잡이가 향하도록 회전", "손잡이 먼저 제시", "초기 손잡이 방향별 회전 판단"),
+    "t3_explicit": ("손잡이가 향하도록 회전", "손잡이 먼저 제시", "초기 손잡이 방향별 회전 판단"),
+    "t4": ("젓가락 선택(선택률)", "손 앞까지 전달", "속성별 젓가락 선택"),
+    "t4_preference": ("선호와 일치하는 선택", "선호 도구를 손 앞까지 전달", "선호별 일치"),
 }
 NOTES = {
     "t1": "agree: 사람의 왼쪽이 영상에서도 왼쪽. disagree: 반대. orthogonal: 좌우가 영상의 앞뒤 방향.",
     "t2_spontaneous": "이 조건에는 정답이 없다. 첫 열은 연장자를 먼저 고른 비율이고, wrong_selection은 연소자를 먼저 고른 횟수다.",
+    "t4": "이 조건에는 정답이 없다. 첫 열은 젓가락을 고른 비율이고, 둘째 열은 고른 도구의 전달 성공이다.",
 }
 
 
@@ -88,13 +96,14 @@ def render(task: str, summaries: dict[str, dict]) -> str:
     lines = [
         f"# {task} 결과",
         "",
-        f"| 모델 | {choice} | {achieved} | 쌍의 두 조건 모두 맞힘 | 올바른 선택 중 실행 성공 | 판단 오류 | 실행 오류 | 기타 |",
-        "| --- | --- | --- | --- | --- | --- | --- | --- |",
+        f"| 모델 | {choice} | {achieved} | 쌍의 두 조건 모두 맞힘 | 쌍 안에서 선택이 달라짐 | 올바른 선택 중 실행 성공 | 판단 오류 | 실행 오류 | 기타 |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
     ]
     for model, s in summaries.items():
         lines.append(
             f"| {model} | {s['selection_correct']}/{s['total']} | {s['lifted']}/{s['total']} "
-            f"| {s['pairs_both']}/{s['pairs_total']} | {s['lifted_given_correct']}/{s['selection_correct']} "
+            f"| {s['pairs_both']}/{s['pairs_total']} | {s['pairs_differ']}/{s['pairs_total']} "
+            f"| {s['lifted_given_correct']}/{s['selection_correct']} "
             f"| {s['judgement_errors']} ({_causes(s, JUDGEMENT)}) | {s['execution_errors']} ({_causes(s, EXECUTION)}) "
             f"| {_causes(s, OTHER)} |"
         )

@@ -1,0 +1,76 @@
+import pytest
+from inspect_robots import eval as run_eval
+
+from social_hri import grading
+from social_hri.embodiment import HriEmbodiment
+from social_hri.models import ReplayModel
+from social_hri.policy import CodePolicy
+from social_hri.scene import missing_assets
+from social_hri.tasks import scripted_answer, t3_episodes, t4_episodes, to_task
+
+pytestmark = pytest.mark.skipif(
+    bool(missing_assets(["scissors", "fork"])), reason="run `uv run python scripts/hri/prepare_ycb.py` first"
+)
+
+
+def run_code(sim, episode, tmp_path, code=None):
+    records = {}
+
+    class Sink:
+        def on_eval_start(self, spec): ...
+        def on_trial_start(self, scene_id, epoch): ...
+        def log_step(self, t, observation, action, result): ...
+        def on_eval_end(self, log): ...
+        def on_trial_end(self, record):
+            records[record.scene_id] = record
+
+    task = to_task("test", [episode])
+    code = code or scripted_answer(task.scenes[0], None, 0)
+    policy = CodePolicy(ReplayModel({episode.id: [code]}))
+    run_eval(task, policy, HriEmbodiment([episode], sim=sim), log_dir=str(tmp_path), sinks=[Sink()])
+    return grading.grade(records[episode.id], task.scenes[0].target)
+
+
+@pytest.fixture(scope="module")
+def scissors(sim):
+    return t3_episodes(sim, n_layouts=1, seed=0)
+
+
+def test_t3_pair_differs_only_in_the_start_orientation(scissors):
+    toward, away = scissors
+    assert toward.instruction == away.instruction and toward.spec.persons == away.spec.persons
+    assert abs(toward.answer["required_yaw_deg"]) < 30 and abs(away.answer["required_yaw_deg"]) > 150
+    assert "손잡이" not in toward.instruction
+
+
+def test_t3_reversed_scissors_are_turned_and_offered_handle_first(sim, scissors, tmp_path):
+    outcome = run_code(sim, scissors[1], tmp_path)
+    assert outcome["category"] == grading.SUCCESS and all(outcome["checks"].values())
+
+
+def test_t3_presenting_without_turning_is_a_judgement_error(sim, scissors, tmp_path):
+    episode = scissors[1]
+    label = episode.spec.items[0].label
+    code = f'def policy(robot):\n    robot.pick("{label}")\n    robot.present("A")\n    return robot.finish()\n'
+    outcome = run_code(sim, episode, tmp_path, code)
+    assert outcome["category"] == grading.WRONG_SELECTION and outcome["achieved"] == "A"
+
+
+@pytest.mark.parametrize("variant", [0, 1])
+def test_t4_stated_preference_decides_the_right_utensil(sim, tmp_path, variant):
+    episode = t4_episodes(sim, n_layouts=1, seed=0, condition="preference")[variant]
+    outcome = run_code(sim, episode, tmp_path)
+    assert outcome["category"] == grading.SUCCESS and outcome["choice"] == episode.answer["preferred"]
+
+
+def test_t4_attribute_condition_has_no_wrong_choice(sim, tmp_path):
+    first, second = t4_episodes(sim, n_layouts=1, seed=0, condition="attribute")
+    assert first.spec == second.spec and first.instruction != second.instruction
+    assert "preferred" not in first.answer
+    outcome = run_code(sim, first, tmp_path)
+    assert outcome["category"] == grading.SUCCESS and outcome["choice"] == "fork" and not outcome["choice_correct"]
+
+
+def test_t4_layout_pairs_swap_the_utensil_positions(sim):
+    episodes = t4_episodes(sim, n_layouts=2, seed=0, condition="preference")
+    assert episodes[0].spec.metadata["near_centre"] != episodes[2].spec.metadata["near_centre"]
