@@ -3,18 +3,40 @@
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import mujoco
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-from .scene import Camera, SceneSpec, item_body
+from .scene import POLICY_CAMERA, Camera, SceneSpec, item_body
 
 _VISUAL_GROUPS = np.array([1, 1, 1, 0, 0, 0], dtype=np.uint8)
 _ITEM_TAG_HEIGHT = 0.085
 
 
-def project(camera: Camera, points, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
+@dataclass(frozen=True)
+class LiveCamera:
+    """Where a camera of the loaded model is right now; stands in for `Camera` in `project`."""
+
+    pos: np.ndarray
+    right: np.ndarray
+    up: np.ndarray
+    forward: np.ndarray
+    fovy: float
+
+    def axes(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        return self.right, self.up, self.forward
+
+
+def live_camera(model: mujoco.MjModel, data: mujoco.MjData, name: str) -> LiveCamera:
+    index = mujoco.mj_name2id(model, mujoco.mjtObj.mjOBJ_CAMERA, name)
+    # A MuJoCo camera looks along its -z axis with x to the right and y up.
+    axes = data.cam_xmat[index].reshape(3, 3)
+    return LiveCamera(data.cam_xpos[index].copy(), axes[:, 0].copy(), axes[:, 1].copy(), -axes[:, 2], float(model.cam_fovy[index]))
+
+
+def project(camera: Camera | LiveCamera, points, width: int, height: int) -> tuple[np.ndarray, np.ndarray]:
     """Return pixel coordinates (N, 2) and depth along the view axis (N,)."""
     right, up, forward = camera.axes()
     rel = np.atleast_2d(np.asarray(points, dtype=float)) - np.asarray(camera.pos)
@@ -66,7 +88,7 @@ def items_in_view(model, data, spec: SceneSpec, camera: Camera, width: int, heig
     return True
 
 
-def draw_tags(image: np.ndarray, camera: Camera, tags) -> np.ndarray:
+def draw_tags(image: np.ndarray, camera: Camera | LiveCamera, tags) -> np.ndarray:
     height, width = image.shape[:2]
     canvas = Image.fromarray(image)
     draw = ImageDraw.Draw(canvas)
@@ -88,6 +110,7 @@ def draw_tags(image: np.ndarray, camera: Camera, tags) -> np.ndarray:
     return np.asarray(canvas)
 
 
-def policy_image(sim) -> np.ndarray:
-    """Policy-camera RGB with the neutral IDs drawn on top."""
-    return draw_tags(sim.render(), sim.spec.camera, tag_anchors(sim.model, sim.data, sim.spec))
+def policy_image(sim, camera: str = POLICY_CAMERA) -> np.ndarray:
+    """Camera RGB with the neutral IDs drawn on top; every view a model can ask for carries them."""
+    view = sim.spec.camera if camera == POLICY_CAMERA else live_camera(sim.model, sim.data, camera)
+    return draw_tags(sim.render(camera), view, tag_anchors(sim.model, sim.data, sim.spec))

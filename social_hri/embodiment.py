@@ -157,8 +157,8 @@ class HriEmbodiment:
         images = _LazyImages(
             {
                 "scene": lambda: policy_image(sim),
-                "wrist": lambda: sim.render(wrist),
-                "top": lambda: sim.render("top"),
+                "wrist": lambda: policy_image(sim, wrist),
+                "top": lambda: policy_image(sim, "top"),
             }
         )
         return Observation(

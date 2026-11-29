@@ -6,8 +6,9 @@ from inspect_robots import eval as run_eval
 from social_hri import grading
 from social_hri.embodiment import HriEmbodiment
 from social_hri.models import ReplayModel
+from social_hri.observe import live_camera, policy_image, project, tag_anchors
 from social_hri.policy import SYSTEM_PROMPT, CodePolicy
-from social_hri.scene import item_joint
+from social_hri.scene import POLICY_CAMERA, item_joint
 from social_hri.skills import GRIP, OPEN, Skills
 from social_hri.tasks import t1_episodes, t4_episodes, to_task
 
@@ -126,6 +127,18 @@ def test_system_prompt_id_example_is_never_a_real_label(sim):
     assert 'robot.pick("07")' in SYSTEM_PROMPT
     episodes = [e for make in (t1_episodes, t4_episodes) for e in make(sim, 2, 0)]
     assert episodes and all(int(item.label) >= 10 for e in episodes for item in e.spec.items)
+
+
+def test_ids_are_drawn_on_every_view_a_model_can_request(sim, episode):
+    sim.load(episode.spec, seed=0)
+    anchors = [anchor for _, anchor, _ in tag_anchors(sim.model, sim.data, episode.spec)]
+    # The live pose of the policy camera must project like its specification.
+    spec_pixels, _ = project(episode.spec.camera, anchors, sim.width, sim.height)
+    live_pixels, _ = project(live_camera(sim.model, sim.data, POLICY_CAMERA), anchors, sim.width, sim.height)
+    assert np.abs(spec_pixels - live_pixels).max() < 0.5
+    assert not np.array_equal(policy_image(sim, "top"), sim.render("top"))
+    # A wrist camera at rest may have no item in frame; it must still render.
+    assert policy_image(sim, "right").shape == (sim.height, sim.width, 3)
 
 
 def test_request_view_sends_the_named_camera_on_the_next_reply(sim, episode, tmp_path):
