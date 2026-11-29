@@ -75,6 +75,7 @@ Learned by measurement; check them before designing a new motion or task.
 - The position servos are soft. Fast trajectories overshoot into objects, hence the low `JOINT_STEP` / `CARTESIAN_STEP`.
 - A gripper pointing straight down cannot go above roughly 0.9 m; leaning grasps reach higher. This is why the avatar leans over the table and why thin objects sit on 5 cm holders and are offered in front of and below the fingertips.
 - Wrist roll spans 240 degrees. `rotate_held` tries both directions and may first carry the object near the arm base to gain room. A 180-degree handover to a person at the side of the table could not be planned in any placement tried, so T3 recipients stand across the table.
+- A held thin object can be presented both as picked and turned 180 degrees only in a narrow band of table positions and headings, and the band is not mirror-symmetric between the two arms. T4 samples from `_T4_SPOTS` in `tasks.py`, found by scanning `HriSim.can_run`; rescan before moving those spots or the recipient.
 - Planners check collisions on a private `MjData`. Call `skills.sync(sim.data.qpos)` before planning (the embodiment does), and note that skills plan from the last commanded pose, not the measured one.
 
 ### Adding a Social-HRI task

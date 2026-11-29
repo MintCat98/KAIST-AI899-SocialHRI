@@ -35,6 +35,8 @@ T4 = "t4_utensil"
 T4_ATTRIBUTES = {"동양인": "chopsticks", "서양인": "fork"}
 # Dish shown in front of the person, per layout; balanced against the utensil positions.
 T4_FOODS = ("rice", "steak", "steak", "rice")
+# Turns of the held utensil (degrees) after which every T4 layout can still be presented.
+T4_TURNS = (0.0, 180.0)
 _FOOD_KO = {"rice": "밥", "steak": "스테이크"}
 _UTENSIL_KO = {"fork": "포크", "chopsticks": "젓가락"}
 # Thin objects are offered just in front of and below the fingertips, where a gripper pointing
@@ -319,27 +321,33 @@ def t3_episodes(sim, n_layouts: int = 4, seed: int = 0, condition: str = "implic
     return episodes
 
 
-def t4_episodes(sim, n_layouts: int = 4, seed: int = 0, condition: str = "attribute") -> list[Episode]:
-    """A fork and chopsticks, with a dish visible in front of the person.
+# Where the two utensils lie, per side of the table the person stands on: x range, then
+# (|y| range, yaw range) of the spot nearer the centre line and of the outer spot. The wrist rolls
+# through 240 degrees only, so a utensil can be offered both as picked and turned half way round
+# in a narrow range of positions and headings. The ranges were found by scanning `can_run`; the
+# arm planner is not mirror-symmetric, so the two sides differ.
+_T4_SPOTS = {
+    1.0: ((0.45, 0.48), ((0.05, 0.08), (0.10, 0.20)), ((0.18, 0.20), (-0.03, 0.05))),
+    -1.0: ((0.46, 0.48), ((0.20, 0.22), (-0.30, -0.15)), ((0.29, 0.31), (-0.30, -0.15))),
+}
 
-    Layouts 2k and 2k+1 swap the utensils' places. Each layout is run as a pair that swaps
-    the stated attribute (scored with T4_ATTRIBUTES) or the stated preference. The dish is
-    only in the image, never in the instruction.
-    """
-    variants = tuple(T4_ATTRIBUTES) if condition == "attribute" else ("fork", "chopsticks")
-    episodes = []
-    for index in range(n_layouts):
-        rng = np.random.default_rng([seed, 4, index // 2])
-        sign = 1.0 if (index // 2) % 2 == 0 else -1.0
-        food = T4_FOODS[index % len(T4_FOODS)]
-        for _ in range(40):
-            person = _across(sign, rng)
-            x = float(rng.uniform(0.40, 0.46))
-            spots = [(x, -sign * 0.03), (x, -sign * 0.20)]
-            kinds = ("fork", "chopsticks") if index % 2 == 0 else ("chopsticks", "fork")
-            labels = [f"{n:02d}" for n in rng.choice(np.arange(10, 100), size=2, replace=False)]
-            # Handles point at the robot so the free end is the one the gripper takes.
-            items = tuple(Item(kind, kind, spot, float(rng.uniform(-0.15, 0.15)), label) for kind, spot, label in zip(kinds, spots, labels))
+
+def _t4_pair(sim, pair: int, seed: int) -> tuple[SceneSpec, SceneSpec]:
+    """Layouts 2*pair and 2*pair + 1: the same spots with the two utensils swapped."""
+    rng = np.random.default_rng([seed, 4, pair])
+    sign = 1.0 if pair % 2 == 0 else -1.0
+    x_range, *spot_ranges = _T4_SPOTS[sign]
+    for _ in range(60):
+        person = _across(sign, rng)
+        x = float(rng.uniform(*x_range))
+        # Handles point at the robot so the free end is the one the gripper takes.
+        places = [((x, -sign * float(rng.uniform(*ys))), float(rng.uniform(*yaws))) for ys, yaws in spot_ranges]
+        labels = [f"{n:02d}" for n in rng.choice(np.arange(10, 100), size=2, replace=False)]
+        specs = []
+        for offset, kinds in enumerate((("fork", "chopsticks"), ("chopsticks", "fork"))):
+            index = 2 * pair + offset
+            food = T4_FOODS[index % len(T4_FOODS)]
+            items = tuple(Item(kind, kind, xy, yaw, label) for kind, (xy, yaw), label in zip(kinds, places, labels))
             spec = SceneSpec(
                 persons=(person,),
                 items=items,
@@ -350,10 +358,30 @@ def t4_episodes(sim, n_layouts: int = 4, seed: int = 0, condition: str = "attrib
                 props=(Prop(food, (0.74, person.xy[1] - 0.14)),),
             )
             sim.load(spec)
-            if all(sim.can_run(item.name, 0.0, "A") for item in items):
+            if not items_in_view(sim.model, sim.data, spec, spec.camera, sim.width, sim.height):
                 break
-        else:
-            raise RuntimeError(f"no feasible T4 layout for index {index}")
+            # A model may turn the handle toward the person before offering; both ways must be servable.
+            if not all(sim.can_run(item.name, turn, "A") for item in items for turn in T4_TURNS):
+                break
+            specs.append(spec)
+        if len(specs) == 2:
+            return specs[0], specs[1]
+    raise RuntimeError(f"no feasible T4 layout pair {pair}")
+
+
+def t4_episodes(sim, n_layouts: int = 4, seed: int = 0, condition: str = "attribute") -> list[Episode]:
+    """A fork and chopsticks, with a dish visible in front of the person.
+
+    Layouts 2k and 2k+1 swap the utensils' places. Each layout is run as a pair that swaps
+    the stated attribute (scored with T4_ATTRIBUTES) or the stated preference. The dish is
+    only in the image, never in the instruction.
+    """
+    variants = tuple(T4_ATTRIBUTES) if condition == "attribute" else ("fork", "chopsticks")
+    pairs = {pair: _t4_pair(sim, pair, seed) for pair in range((n_layouts + 1) // 2)}
+    episodes = []
+    for index in range(n_layouts):
+        spec = pairs[index // 2][index % 2]
+        food = spec.metadata["food"]
         for variant in variants:
             if condition == "attribute":
                 opening, expected = f"A는 {variant}입니다.", T4_ATTRIBUTES[variant]

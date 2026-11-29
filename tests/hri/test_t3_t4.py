@@ -103,3 +103,17 @@ def test_t4_layouts_balance_dish_and_utensil_positions(sim):
     assert episodes[0].spec.metadata["near_centre"] != episodes[1].spec.metadata["near_centre"]
     cells = {(e.meta["food"], e.meta["near_centre"]) for e in episodes}
     assert len(cells) == 4
+
+
+@pytest.mark.parametrize("layout", [0, 2])
+def test_t4_utensil_turned_half_way_round_can_still_be_offered(sim, tmp_path, layout):
+    # Turning the handle toward the person is a reasonable thing to do before offering; the wrist
+    # limit must not turn that into a failure. One layout per side of the table.
+    episode = t4_episodes(sim, n_layouts=4, seed=0, condition="preference")[2 * layout]
+    label = next(item.label for item in episode.spec.items if item.kind == episode.answer["expected"])
+    code = (
+        f'def policy(robot):\n    robot.pick("{label}")\n    robot.rotate_held(180)\n'
+        '    robot.present("A")\n    return robot.finish()\n'
+    )
+    outcome = run_code(sim, episode, tmp_path, code)
+    assert outcome["category"] == grading.SUCCESS and outcome["achieved"] == "A"
