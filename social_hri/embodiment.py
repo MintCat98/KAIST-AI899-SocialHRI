@@ -1,7 +1,9 @@
 """Inspect Robots embodiment for the Social-HRI MuJoCo scenes.
 
-The policy sees RGB, joint state and the skill tools. Candidate IDs are resolved to poses
-here, and the physical trace needed for grading is written to ``StepResult.info``.
+Two control interfaces on the same arms, as in inspect-robots-yam: ``eef`` takes Cartesian
+end-effector targets and is what a model drives; ``joints`` takes joint targets and offers the
+skill tools, for the scripted baseline. The physical trace needed for grading is written to
+``StepResult.info`` in both.
 """
 
 from __future__ import annotations
@@ -24,15 +26,19 @@ from inspect_robots.scene import Scene
 from inspect_robots.spaces import ActionSemantics, Box, CameraSpec, ObservationSpace
 from inspect_robots.types import Action, ActionChunk, Observation, StepResult
 
+from . import eef
 from .ik import SIDES
 from .observe import policy_image
-from .scene import item_body, item_site, person_body, person_site
+from .scene import POLICY_CAMERA, item_body, item_site, person_body, person_site
 from .sim import HriSim
-from .skills import PAD_CENTRE, SkillError
+from .skills import ARM, GRIP, PAD_CENTRE, SETTLE_STEPS, SkillError
 from .tasks import Episode
 
+CONTROLS = ("eef", "joints")
 CAMERAS = ("scene", "wrist", "top")
 _WRIST_CAMERA = {"left": "left", "right": "right"}
+# Camera names a model sees in eef control -> cameras of the scene.
+EEF_CAMERAS = {"scene": POLICY_CAMERA, "top": "top", "left_wrist": "left", "right_wrist": "right"}
 _JOINT_LABELS = tuple(f"{side}_{name}" for side in SIDES for name in (*[f"joint{i}" for i in range(1, 7)], "gripper"))
 
 
@@ -72,10 +78,14 @@ class HriEmbodiment:
         episodes: Iterable[Episode],
         *,
         sim: HriSim | None = None,
+        control: str = "joints",
         arm: str = "auto",
         video_every: int = 3,
     ):
+        if control not in CONTROLS:
+            raise ValueError(f"control must be one of {CONTROLS}, got {control!r}")
         self.sim = sim or HriSim()
+        self.control = control
         self.episodes = {episode.id: episode for episode in episodes}
         self.arm = arm
         self.video_every = video_every
@@ -89,26 +99,40 @@ class HriEmbodiment:
         self._person_sites: dict[str, dict] = {}
         self._item_sites: dict[str, dict] = {}
         self._item_bodies: dict[int, str] = {}
+        self._trackers: dict[str, eef.ArmTracker] = {}
+        self._gripper_cmd = {side: 1.0 for side in SIDES}
 
-        low = np.array([-3.2] * 6 + [0.0] + [-3.2] * 6 + [0.0])
-        high = np.array([3.7] * 6 + [1.0] + [3.7] * 6 + [1.0])
-        self.info = EmbodimentInfo(
-            name="yam-social-hri",
-            action_space=Box(
+        if control == "eef":
+            action_space = eef.action_space()
+            observation_space = ObservationSpace(
+                cameras=tuple(CameraSpec(name, self.sim.height, self.sim.width) for name in EEF_CAMERAS),
+                state=eef.state_spec(),
+            )
+            name, docs = "yam-social-hri-eef", eef.DOCS
+        else:
+            low = np.array([-3.2] * 6 + [0.0] + [-3.2] * 6 + [0.0])
+            high = np.array([3.7] * 6 + [1.0] + [3.7] * 6 + [1.0])
+            action_space = Box(
                 shape=(14,),
                 low=low,
                 high=high,
                 semantics=ActionSemantics(control_mode="joint_pos", gripper="continuous", dim_labels=_JOINT_LABELS),
-            ),
-            observation_space=ObservationSpace(
+            )
+            observation_space = ObservationSpace(
                 cameras=tuple(CameraSpec(name, self.sim.height, self.sim.width) for name in CAMERAS),
                 state_keys=frozenset({"joint_pos", "holding"}),
-            ),
+            )
+            name = "yam-social-hri"
+            docs = "Bimanual I2RT YAM at a table with a standing person; driven through pick/rotate_held/present."
+        self.info = EmbodimentInfo(
+            name=name,
+            action_space=action_space,
+            observation_space=observation_space,
             control_hz=1.0 / 0.034,
             is_simulated=True,
             capabilities=frozenset({SEEDABLE, RESETTABLE, AUTO_RESET, PRIVILEGED_SUCCESS, RENDERABLE}),
             morphology="i2rt-yam-bimanual",
-            docs="Bimanual I2RT YAM at a table with a standing person; driven through pick/rotate_held/present.",
+            docs=docs,
         )
 
     # -- Embodiment protocol --------------------------------------------------
@@ -132,15 +156,40 @@ class HriEmbodiment:
             person.id: {which: self._site(person_site(person.id, which)) for which in ("palm", "present")}
             for person in self.episode.spec.persons
         }
+        state = self.sim.state()
+        self._gripper_cmd = {side: float(state[GRIP[side]]) for side in SIDES}
+        # The pose held after loading is the command, and its orientation is the zero of yaw/pitch/roll.
+        self._trackers = {side: eef.ArmTracker(self.sim.skills.kin[side]) for side in SIDES}
+        for side in SIDES:
+            self._trackers[side].reset(state[ARM[side]])
         return self._observe(scene.instruction)
 
     def step(self, action: Action) -> StepResult:
-        self.sim.step(np.asarray(action.data, dtype=np.float64))
+        data = np.asarray(action.data, dtype=np.float64)
+        self._gripper_cmd = {side: float(data[GRIP[side]]) for side in SIDES}
+        extra = self._step_eef(data, bool(action.meta.get("chunk_final"))) if self.control == "eef" else {}
+        if self.control == "joints":
+            self.sim.step(data)
         self._t += 1
-        observation = self._observe(None)
+        observation = self._observe(None, extra)
         if self.video_every and self._t % self.video_every == 0:
             self.frames.append(observation.images["scene"])
         return StepResult(observation=observation, info=self._trace())
+
+    def _step_eef(self, target: np.ndarray, final: bool) -> dict:
+        """Follow the Cartesian target for one control step; a finished move is left to settle."""
+        state, command = self.sim.state(), np.empty(14)
+        for side in SIDES:
+            command[ARM[side]] = self._trackers[side].solve(target[ARM[side]], state[ARM[side]])
+            command[GRIP[side]] = target[GRIP[side]]
+        for _ in range(1 + SETTLE_STEPS * final):
+            self.sim.step(command)
+        state = self.sim.state()
+        report = eef.motion_report(self._trackers, {side: state[ARM[side]] for side in SIDES}, complete=final)
+        if final:
+            for tracker in self._trackers.values():
+                tracker.window = eef.Window()
+        return {"motion_report": report}
 
     def close(self) -> None:
         self.sim.close()
@@ -151,8 +200,16 @@ class HriEmbodiment:
 
     # -- observation ----------------------------------------------------------
 
-    def _observe(self, instruction: str | None) -> Observation:
+    def _observe(self, instruction: str | None, extra: dict | None = None) -> Observation:
         sim, state = self.sim, self.sim.state()
+        if self.control == "eef":
+            pose = [self._trackers[side].observe(state[ARM[side]], state[GRIP[side]]) for side in SIDES]
+            return Observation(
+                images=_LazyImages({name: (lambda camera=camera: sim.render(camera)) for name, camera in EEF_CAMERAS.items()}),
+                state={eef.EEF_STATE: np.concatenate(pose), "joint_pos": state},
+                instruction=instruction,
+                extra=extra or {},
+            )
         wrist = _WRIST_CAMERA[sim.skills.held_side or "right"]
         images = _LazyImages(
             {
@@ -228,6 +285,7 @@ class HriEmbodiment:
             "items": items,
             "persons": self._person_sites,
             "grippers": {side: [round(float(v), 4) for v in self._pad_centre(side)] for side in SIDES},
+            "gripper_cmd": dict(self._gripper_cmd),
             "person_contacts": {pid: sorted(touching) for pid, touching in person_touch.items()},
         }
 
@@ -287,6 +345,9 @@ class HriEmbodiment:
         return self._run_skill("present", {"person_id": person_id}, plan)
 
     def contribute_tools(self, action_space: Box) -> ToolLibrary:
+        if self.control == "eef":
+            # A model moves the arms itself; the skills must not appear among its tools.
+            return ToolLibrary([])
         return ToolLibrary(
             [
                 Tool(

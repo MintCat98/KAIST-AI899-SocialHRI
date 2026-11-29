@@ -93,6 +93,32 @@ class ArmKinematics:
             q = np.clip(q + scale * step, self.lower + margin, self.upper - margin)
         return None
 
+    def track(
+        self,
+        pos: np.ndarray,
+        rot: np.ndarray,
+        seed: np.ndarray,
+        *,
+        iterations: int = 20,
+        damping: float = 0.05,
+        pos_tol: float = 1e-3,
+        rot_tol: float = 1e-2,
+    ) -> tuple[bool, np.ndarray]:
+        """Best-effort IK for following a moving target: the last iterate is returned even without convergence."""
+        q = np.clip(np.asarray(seed, dtype=float), self.lower, self.upper)
+        jacp, jacr = np.zeros((3, self.model.nv)), np.zeros((3, self.model.nv))
+        for _ in range(iterations):
+            cur_pos, cur_rot = self.fk(q)
+            err = np.concatenate([pos - cur_pos, rotation_error(cur_rot, rot)])
+            if np.linalg.norm(err[:3]) < pos_tol and np.linalg.norm(err[3:]) < rot_tol:
+                return True, q
+            mujoco.mj_jacSite(self.model, self.data, jacp, jacr, self.site)
+            jac = np.vstack([jacp[:, self.dadr], jacr[:, self.dadr]])
+            step = jac.T @ np.linalg.solve(jac @ jac.T + damping**2 * np.eye(6), err)
+            scale = min(1.0, 0.3 / (np.abs(step).max() + 1e-9))
+            q = np.clip(q + scale * step, self.lower, self.upper)
+        return False, q
+
     def solve_any(self, pos: np.ndarray, rot: np.ndarray, seeds) -> np.ndarray | None:
         for seed in seeds:
             q = self.solve(pos, rot, seed)
