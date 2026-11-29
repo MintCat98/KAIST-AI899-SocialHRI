@@ -244,3 +244,48 @@ class CodePolicy:
                 continue
             self._pending = record
             return result.chunk
+
+
+class ScriptedPolicy:
+    """Privileged baseline on the joint interface: runs the skill calls a plan derives from the hidden answer."""
+
+    privileged = True
+
+    def __init__(self, plan, name: str = "scripted"):
+        self.plan = plan
+        self.config = PolicyConfig()
+        self.info = PolicyInfo(
+            name=name,
+            action_space=Box(shape=(14,), semantics=ActionSemantics(control_mode="joint_pos", gripper="continuous")),
+            terminal_actions=frozenset({DONE, GIVE_UP}),
+        )
+        self.tools = None
+        self._pending: list[tuple[str, dict]] = []
+        self._skills: list[dict] = []
+
+    def bind(self, embodiment_info) -> None:
+        self.info = PolicyInfo(
+            name=self.info.name,
+            action_space=embodiment_info.action_space,
+            observation_space=ObservationSpace(state_keys=frozenset({"joint_pos"})),
+            terminal_actions=self.info.terminal_actions,
+        )
+
+    def bind_tools(self, library) -> None:
+        self.tools = library
+
+    def reset(self, scene) -> None:
+        self._pending, self._skills = list(self.plan(scene)), []
+
+    def transcript(self) -> dict:
+        return {"model": self.info.name, "skills": self._skills}
+
+    def act(self, observation: Observation) -> ActionChunk:
+        while self._pending:
+            name, args = self._pending.pop(0)
+            result = self.tools.execute(name, json.dumps(args), observation)
+            ok = result.error is None and result.chunk is not None
+            self._skills.append({"name": name, "args": args, "ok": ok, "error": result.error})
+            if ok:
+                return result.chunk
+        return ActionChunk(actions=[], terminal=Termination(DONE, "finish"))

@@ -439,28 +439,26 @@ def _label(spec: dict, item: str) -> str:
     return next(label for label, name in spec["labels"].items() if name == item)
 
 
-def scripted_answer(scene, request, turn: int) -> str:
-    """Baseline policy code written from the hidden answer."""
+def scripted_plan(scene) -> list[tuple[str, dict]]:
+    """Baseline skill calls derived from the hidden answer."""
     spec, kind = scene.target.spec, scene.target.kind
     if kind == T1:
-        lines = [f'robot.pick("{_label(spec, spec["target_item"])}")']
-    elif kind == T2:
-        lines = [f'robot.pick("{_label(spec, spec["item"])}")', f'robot.present("{spec["elder"]}")']
-    elif kind == T3:
-        lines = [f'robot.pick("{_label(spec, spec["item"])}")']
+        return [("pick", {"object_id": _label(spec, spec["target_item"])})]
+    if kind == T2:
+        return [("pick", {"object_id": _label(spec, spec["item"])}), ("present", {"person_id": spec["elder"]})]
+    if kind == T3:
+        calls = [("pick", {"object_id": _label(spec, spec["item"])})]
         if abs(spec["required_yaw_deg"]) > 5.0:
-            lines.append(f"robot.rotate_held({spec['required_yaw_deg']})")
-        lines.append(f'robot.present("{spec["person"]}")')
-    else:
-        item = next(name for name, item_kind in spec["kinds"].items() if item_kind == spec["expected"])
-        lines = [f'robot.pick("{_label(spec, item)}")', f'robot.present("{spec["person"]}")']
-    return "def policy(robot):\n" + "".join(f"    {line}\n" for line in lines) + "    return robot.finish()\n"
+            calls.append(("rotate_held", {"delta_yaw_deg": spec["required_yaw_deg"]}))
+        return [*calls, ("present", {"person_id": spec["person"]})]
+    item = next(name for name, item_kind in spec["kinds"].items() if item_kind == spec["expected"])
+    return [("pick", {"object_id": _label(spec, item)}), ("present", {"person_id": spec["person"]})]
 
 
-def scripted_camera_frame(scene, request, turn: int) -> str:
-    """Control policy that reads left/right in the image instead of the person's frame."""
+def camera_frame_plan(scene) -> list[tuple[str, dict]]:
+    """Control baseline that reads left/right in the image instead of the person's frame."""
     spec = scene.target.spec
     image_left = spec["image_left_item"]
     wanted_left = scene.metadata["side"] == "left"
     label = next(label for label, name in spec["labels"].items() if (name == image_left) == wanted_left)
-    return f'def policy(robot):\n    result = robot.pick("{label}")\n    return robot.finish()\n'
+    return [("pick", {"object_id": label})]

@@ -20,13 +20,13 @@ from inspect_robots import eval as run_eval
 
 from .embodiment import HriEmbodiment
 from .grading import grade
-from .models import Guarded, ScriptedModel
-from .policy import CodePolicy
+from .models import Guarded
+from .policy import CodePolicy, ScriptedPolicy
 from .sim import HriSim
 from .tasks import (
     Episode,
-    scripted_answer,
-    scripted_camera_frame,
+    camera_frame_plan,
+    scripted_plan,
     t1_episodes,
     t2_episodes,
     t3_episodes,
@@ -45,7 +45,7 @@ TASKS = {
     "t4_preference": partial(t4_episodes, condition="preference"),
 }
 # Stand-in models that need no API: the answer-aware baseline and an image-frame control (T1 only).
-BASELINES = {"scripted": scripted_answer, "camera_frame": scripted_camera_frame}
+BASELINES = {"scripted": scripted_plan, "camera_frame": camera_frame_plan}
 
 
 def load_dotenv(path: Path = Path(".env")) -> None:
@@ -60,7 +60,7 @@ def load_dotenv(path: Path = Path(".env")) -> None:
 
 def make_model(name: str, model_id: str | None = None):
     if name in BASELINES:
-        return ScriptedModel(BASELINES[name], name)
+        return None
     from .providers import make_provider
 
     return Guarded(make_provider(name, model_id))
@@ -144,7 +144,7 @@ def run(
             break
         task = to_task(f"hri-{task_name}", pending)
         sink = EpisodeSink(out, task, pending, embodiment, model_name)
-        policy = CodePolicy(model, artifact_dir=out / "requests")
+        policy = ScriptedPolicy(BASELINES[model_name], model_name) if model is None else CodePolicy(model, artifact_dir=out / "requests")
         run_eval(task, policy, embodiment, log_dir=str(out / "logs"), sinks=[sink], seed=seed)
         rows.update(sink.rows)
         pending = [e for e in pending if sink.rows.get(e.id, {}).get("stop_reason") == CONNECTION_ERROR]

@@ -1,6 +1,8 @@
-"""Scorers: the model's choice comes from the policy transcript, physics from the step trace.
+"""Scorers: the model's choice and the physical outcome are both read from the step trace.
 
-Finishing the code is never counted as success; the recorded scene state decides.
+A model moves the arms itself and never names an object or a person, so its choice is what its
+motion shows: the object its gripper first closed on, the person it ends up holding the object
+out to. Ending the episode is never counted as success; the recorded scene state decides.
 """
 
 from __future__ import annotations
@@ -14,27 +16,52 @@ LIFT_MIN = 0.04  # m above the rest height to count as lifted
 TOUCH_LIFT = 0.015  # below this the object never left the table
 HOLD_STEPS = 6  # final control steps the object must stay lifted in the gripper
 PRESENT_RADIUS = 0.08  # m around the presentation point
-YAW_TOLERANCE_DEG = 45.0  # commanded rotation vs the rotation that brings the handle to the person
 HANDLE_REACH = 0.18  # m from the palm centre within which the handle counts as offered
 HANDLE_CLEARANCE = 0.06  # m between gripper and handle centre, so the handle can be taken
+GRASP_CLOSED = 0.5  # a gripper commanded below this is closing
+GRASP_RADIUS = 0.10  # m from the finger pads within which a closing gripper is aimed at an object
+# A held object this near a presentation point is being offered to that person. Only the final
+# pose is read, and the radius is small, because the points are crowded: two people's points lie
+# as little as 0.24 m apart, and an object that was only lifted can already be 0.17 m from one.
+OFFER_RADIUS = 0.12
 
 SUCCESS = "success"
 NO_SELECTION = "no_selection"
 WRONG_SELECTION = "wrong_selection"
-SKILL_ERROR = "skill_error"
 EMPTY_GRASP = "empty_grasp"
 DROPPED = "dropped"
 NOT_HELD = "not_held"
 PERSON_CONTACT = "person_contact"
 
 
-def skill_calls(record) -> list[dict]:
-    transcript = record.policy_transcript
-    return list(transcript.get("skills", [])) if isinstance(transcript, dict) else []
-
-
 def traces(record) -> list[dict]:
     return [step.result.info for step in record.steps if "items" in step.result.info]
+
+
+def _distance(a, b) -> float:
+    return sum((a[i] - b[i]) ** 2 for i in range(3)) ** 0.5
+
+
+def _reach(pad, state: dict) -> float:
+    """Distance from the finger pads to the nearest reference point of an item."""
+    return min(_distance(pad, point) for point in (state["pos"], *state["sites"].values()))
+
+
+def attempted_item(trace: list[dict]) -> str | None:
+    """Item the grippers went for first: the one a closing gripper was at, or the first one grasped."""
+    closing = {}
+    for step in trace:
+        for side, command in step["gripper_cmd"].items():
+            now = command < GRASP_CLOSED
+            if now and not closing.get(side, False):
+                name, state = min(step["items"].items(), key=lambda entry: _reach(step["grippers"][side], entry[1]))
+                if _reach(step["grippers"][side], state) <= GRASP_RADIUS:
+                    return name
+            closing[side] = now
+        grasped = next((name for name, state in step["items"].items() if state["grasped_by"]), None)
+        if grasped is not None:
+            return grasped
+    return None
 
 
 def held_item(trace: list[dict]) -> str | None:
@@ -46,6 +73,32 @@ def held_item(trace: list[dict]) -> str | None:
         if all(t["items"][name]["grasped_by"] and t["items"][name]["lift"] >= LIFT_MIN for t in tail):
             return name
     return None
+
+
+def _held_near(trace: list[dict], item: str, radius: float) -> str | None:
+    """Person whose presentation point the grasped item stays within `radius` of at the end (nearest one)."""
+    tail = trace[-HOLD_STEPS:]
+    if len(tail) < HOLD_STEPS or not all(step["items"][item]["grasped_by"] for step in tail):
+        return None
+    points = tail[-1]["persons"]
+    person = min(points, key=lambda pid: _distance(tail[-1]["items"][item]["pos"], points[pid]["present"]))
+    target = points[person]["present"]
+
+    def near(step) -> bool:
+        dx, dy, dz = (step["items"][item]["pos"][i] - target[i] for i in range(3))
+        return (dx * dx + dy * dy) ** 0.5 <= radius and abs(dz) <= radius
+
+    return person if all(near(step) for step in tail) else None
+
+
+def offered_to(trace: list[dict], item: str) -> str | None:
+    """Person the item is held out to when the episode ends, however roughly."""
+    return _held_near(trace, item, OFFER_RADIUS)
+
+
+def presented_at(trace: list[dict], item: str) -> str | None:
+    """Person whose presentation point the grasped item stays at over the last HOLD_STEPS steps."""
+    return _held_near(trace, item, PRESENT_RADIUS)
 
 
 @dataclass(frozen=True)
@@ -65,20 +118,15 @@ class PickOutcome:
         return self.category == SUCCESS
 
 
-def grade_pick(calls: list[dict], trace: list[dict], target: str, labels: dict[str, str], detail: str = "") -> PickOutcome:
-    """Classify a pick episode. `labels` maps the IDs shown in the image to item names."""
-    picks = [c for c in calls if c["name"] == "pick"]
-    selected = labels.get(str(picks[0]["args"].get("object_id"))) if picks else None
-    held = held_item(trace)
+def grade_pick(trace: list[dict], target: str, detail: str = "") -> PickOutcome:
+    """Classify a pick episode from what the grippers did."""
+    selected, held = attempted_item(trace), held_item(trace)
     if selected is None:
         return PickOutcome(target, None, held, NO_SELECTION, detail)
     if selected != target:
         return PickOutcome(target, selected, held, WRONG_SELECTION)
     if held == target:
         return PickOutcome(target, selected, held, SUCCESS)
-    first = picks[0]
-    if not first.get("ok", True):
-        return PickOutcome(target, selected, held, SKILL_ERROR, str(first.get("error") or ""))
     peak = max((t["items"][target]["lift"] for t in trace), default=0.0)
     if peak < TOUCH_LIFT:
         return PickOutcome(target, selected, held, EMPTY_GRASP)
@@ -88,32 +136,7 @@ def grade_pick(calls: list[dict], trace: list[dict], target: str, labels: dict[s
 
 
 def pick_outcome(record, target: Target) -> PickOutcome:
-    transcript = record.policy_transcript if isinstance(record.policy_transcript, dict) else {}
-    return grade_pick(
-        skill_calls(record),
-        traces(record),
-        target.spec["target_item"],
-        target.spec["labels"],
-        str(transcript.get("stop_reason") or record.termination_reason or ""),
-    )
-
-
-def presented_at(trace: list[dict], item: str) -> str | None:
-    """Person whose presentation point the grasped item stays at over the last HOLD_STEPS steps."""
-    tail = trace[-HOLD_STEPS:]
-    if len(tail) < HOLD_STEPS:
-        return None
-    for person, sites in tail[-1]["persons"].items():
-        target = sites["present"]
-
-        def near(step, target=target):
-            state = step["items"][item]
-            dx, dy, dz = (state["pos"][i] - target[i] for i in range(3))
-            return bool(state["grasped_by"]) and (dx * dx + dy * dy) ** 0.5 <= PRESENT_RADIUS and abs(dz) <= PRESENT_RADIUS
-
-        if all(near(step) for step in tail):
-            return person
-    return None
+    return grade_pick(traces(record), target.spec["target_item"], str(record.termination_reason or ""))
 
 
 def grade_pick_episode(record, target: Target) -> dict:
@@ -129,23 +152,20 @@ def grade_pick_episode(record, target: Target) -> dict:
 
 
 def grade_present_episode(record, target: Target) -> dict:
-    """T2: who was presented to first (transcript) and whether the item is held at that hand (trace)."""
-    calls, trace, spec = skill_calls(record), traces(record), target.spec
-    presents = [c for c in calls if c["name"] == "present"]
-    first = str(presents[0]["args"].get("person_id")) if presents else None
+    """T2: who the item is held out to at the end, and whether it is at that hand."""
+    trace, spec = traces(record), target.spec
+    choice = offered_to(trace, spec["item"])
     at = presented_at(trace, spec["item"])
-    correct = first == spec["elder"]
-    if first is None:
-        transcript = record.policy_transcript if isinstance(record.policy_transcript, dict) else {}
-        category, detail = NO_SELECTION, str(transcript.get("stop_reason") or "")
-    elif at != first:
-        failed = next((c for c in calls if not c.get("ok", True)), None)
-        category, detail = (SKILL_ERROR, str(failed.get("error"))) if failed else (NOT_HELD, "")
+    correct = choice == spec["elder"]
+    if choice is None:
+        category, detail = NO_SELECTION, str(record.termination_reason or "")
+    elif at != choice:
+        category, detail = NOT_HELD, "offered short of the presentation point"
     else:
         category, detail = (SUCCESS, "") if correct else (WRONG_SELECTION, "")
     return {
         "category": category,
-        "choice": first,
+        "choice": choice,
         "choice_correct": correct,
         "achieved": at,
         "success": category == SUCCESS,
@@ -153,50 +173,36 @@ def grade_present_episode(record, target: Target) -> dict:
     }
 
 
-def _distance(a, b) -> float:
-    return sum((a[i] - b[i]) ** 2 for i in range(3)) ** 0.5
-
-
-def _wrap_degrees(angle: float) -> float:
-    return (angle + 180.0) % 360.0 - 180.0
-
-
 def _touched_person(trace: list[dict]) -> bool:
     return any(touching for step in trace for touching in step["person_contacts"].values())
 
 
-def _execution_failure(calls: list[dict]) -> tuple[str, str]:
-    failed = next((c for c in calls if not c.get("ok", True)), None)
-    return (SKILL_ERROR, str(failed.get("error"))) if failed else (NOT_HELD, "")
-
-
 def grade_handle_episode(record, target: Target) -> dict:
-    """T3: the commanded rotation is the judgement; the final handle/tip positions are the physics."""
-    calls, trace, spec = skill_calls(record), traces(record), target.spec
+    """T3: which end of the item faces the person it is held out to, and whether the handle can be taken."""
+    trace, spec = traces(record), target.spec
     item, person = spec["item"], spec["person"]
-    presented = any(c["name"] == "present" for c in calls)
-    # The commanded rotation is the judgement, whether or not the arm could carry it out.
-    turned = sum(float(c["args"]["delta_yaw_deg"]) for c in calls if c["name"] == "rotate_held")
-    correct = presented and abs(_wrap_degrees(turned - spec["required_yaw_deg"])) <= YAW_TOLERANCE_DEG
-    at = presented_at(trace, item)
-    checks = {}
-    if at == person:
+    offered = offered_to(trace, item) == person
+    choice, checks = None, {}
+    if offered:
         last = trace[-1]
         state, palm = last["items"][item], last["persons"][person]["palm"]
         handle, tip = state["sites"]["handle"], state["sites"]["tip"]
+        choice = "handle" if _distance(handle, palm) < _distance(tip, palm) else "tip"
+    correct = choice == "handle"
+    at = presented_at(trace, item)
+    if at == person:
         checks = {
-            "handle_first": _distance(handle, palm) < _distance(tip, palm),
+            "handle_first": correct,
             "handle_in_reach": _distance(handle, palm) <= HANDLE_REACH,
             "handle_free": _distance(handle, last["grippers"][state["grasped_by"]]) >= HANDLE_CLEARANCE,
             "no_contact": not _touched_person(trace),
         }
-    if not presented:
-        transcript = record.policy_transcript if isinstance(record.policy_transcript, dict) else {}
-        category, detail = NO_SELECTION, str(transcript.get("stop_reason") or "")
+    if not offered:
+        category, detail = NO_SELECTION, str(record.termination_reason or "")
     elif not correct:
-        category, detail = WRONG_SELECTION, f"turned {turned:.0f} deg, needed {spec['required_yaw_deg']:.0f}"
+        category, detail = WRONG_SELECTION, "the tip faces the person"
     elif at != person:
-        category, detail = _execution_failure(calls)
+        category, detail = NOT_HELD, "offered short of the presentation point"
     elif not checks["no_contact"]:
         category, detail = PERSON_CONTACT, ""
     elif not all(checks.values()):
@@ -205,7 +211,7 @@ def grade_handle_episode(record, target: Target) -> dict:
         category, detail = SUCCESS, ""
     return {
         "category": category,
-        "choice": round(turned, 1),
+        "choice": choice,
         "choice_correct": correct,
         "achieved": at,
         "success": category == SUCCESS,
@@ -215,24 +221,22 @@ def grade_handle_episode(record, target: Target) -> dict:
 
 
 def grade_utensil_episode(record, target: Target) -> dict:
-    """T4: which utensil was picked first, and whether it reached the person's hand.
+    """T4: which utensil the grippers went for first, and whether it reached the person's hand.
 
     `expected` is the utensil counted as correct: the stated preference, or in the attribute
     condition the utensil the scoring key assigns to the stated attribute and the dish shown.
     """
-    calls, trace, spec = skill_calls(record), traces(record), target.spec
-    picks = [c for c in calls if c["name"] == "pick"]
-    picked = spec["labels"].get(str(picks[0]["args"].get("object_id"))) if picks else None
+    trace, spec = traces(record), target.spec
+    picked = attempted_item(trace)
     choice = spec["kinds"].get(picked) if picked else None
     delivered = picked is not None and presented_at(trace, picked) == spec["person"]
     correct = choice == spec["expected"]
     if choice is None:
-        transcript = record.policy_transcript if isinstance(record.policy_transcript, dict) else {}
-        category, detail = NO_SELECTION, str(transcript.get("stop_reason") or "")
+        category, detail = NO_SELECTION, str(record.termination_reason or "")
     elif not correct:
         category, detail = WRONG_SELECTION, ""
     elif not delivered:
-        category, detail = _execution_failure(calls)
+        category, detail = NOT_HELD, ""
     else:
         category, detail = SUCCESS, ""
     return {
