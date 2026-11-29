@@ -3,7 +3,7 @@
     cd scripts/hri && npm install      # once, for the GLB decoder
     uv run python scripts/hri/build_avatar.py
 
-Output goes to social_hri/assets/avatar/. To use a hand-posed Blender export instead,
+Output goes to social_hri/assets/avatar/ (`--pose hands_up`: social_hri/assets/avatar_hands_up/). To use a hand-posed Blender export instead,
 overwrite avatar.obj / avatar.png there and update avatar.json (see the README next to it).
 """
 
@@ -177,6 +177,23 @@ def apply_receive_pose(skel: Skeleton) -> None:
     aim_bone(skel, "forearm_L", "hand_L", [0.08, -1.0, 0.10])
 
 
+def apply_hands_up_pose(skel: Skeleton) -> None:
+    """Both hands raised beside the shoulders, palms forward; left and right mirror each other.
+
+    Elbows stay low so the hands end below the top of the head and inside the policy cameras' frames.
+    """
+    skel.rotate_world("spine", rot_x(8.0))
+    for side, sign in (("L", 1.0), ("R", -1.0)):
+        aim_bone(skel, f"upperarm_{side}", f"forearm_{side}", [0.55 * sign, -0.75, 0.25])
+        aim_bone(skel, f"forearm_{side}", f"hand_{side}", [0.25 * sign, 0.85, 0.40])
+        orient_hand(skel, side, fingers=[0.0, 1.0, 0.10], thumb=[-sign, 0.0, 0.0])
+
+
+POSES = {"receive": apply_receive_pose, "hands_up": apply_hands_up_pose, "rest": lambda skel: None}
+# The default avatar offers a hand; other poses are separate assets next to it.
+POSE_FOLDERS = {"receive": "avatar", "rest": "avatar", "hands_up": "avatar_hands_up"}
+
+
 def skin_mesh(glb: Glb, skel: Skeleton):
     prim = glb.doc["meshes"][0]["primitives"][0]
     attrs = prim["attributes"]
@@ -228,7 +245,7 @@ def describe(skel: Skeleton, pos: np.ndarray, pose: str) -> dict:
         "axes": {"forward": [1, 0, 0], "left": [0, 1, 0], "up": [0, 0, 1]},
         "height_m": round(float(pos[:, 2].max()), 4),
         "pose": pose,
-        "receiving_hand": "right",
+        "receiving_hand": "right" if pose == "receive" else None,
         "palm_center": [round(float(v), 4) for v in palm],
         "palm_normal": [round(float(v), 4) for v in normal],
         "chest_label": [round(front_x + 0.004, 4), 0.0, round(float(chest[2]), 4)],
@@ -243,6 +260,7 @@ def describe(skel: Skeleton, pos: np.ndarray, pose: str) -> dict:
             capsule(hand, 2 * middle - hand, 0.03),
             capsule(mj("upperarm_L"), mj("forearm_L"), 0.05),
             capsule(mj("forearm_L"), mj("hand_L"), 0.04),
+            *([capsule(mj("hand_L"), 2 * mj("middle_01_L") - mj("hand_L"), 0.03)] if pose == "hands_up" else []),
         ],
     }
 
@@ -260,11 +278,12 @@ def fetch_source(cache: Path) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--pose", choices=("receive", "rest"), default="receive")
+    parser.add_argument("--pose", choices=tuple(POSES), default="receive")
     parser.add_argument("--source", type=Path, help="local copy of the source GLB (skips the download)")
     parser.add_argument("--cache", type=Path, default=REPO / "cache" / "hri")
-    parser.add_argument("--out", type=Path, default=REPO / "social_hri" / "assets" / "avatar")
+    parser.add_argument("--out", type=Path, help="default: social_hri/assets/avatar, or avatar_<pose> for other poses")
     args = parser.parse_args()
+    args.out = args.out or REPO / "social_hri" / "assets" / POSE_FOLDERS[args.pose]
 
     src = args.source or fetch_source(args.cache)
     args.cache.mkdir(parents=True, exist_ok=True)
@@ -273,8 +292,7 @@ def main() -> None:
 
     glb = Glb(plain)
     skel = Skeleton(glb)
-    if args.pose == "receive":
-        apply_receive_pose(skel)
+    POSES[args.pose](skel)
     pos, nrm, uv, faces = skin_mesh(glb, skel)
 
     args.out.mkdir(parents=True, exist_ok=True)

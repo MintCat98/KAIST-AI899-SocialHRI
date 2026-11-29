@@ -47,11 +47,16 @@ def _paint_label(model: mujoco.MjModel, name: str, text: str) -> None:
 class HriSim:
     def __init__(self, width: int = 960, height: int = 720, avatar: Avatar | None = None):
         self.width, self.height = width, height
-        self.avatar = avatar or load_avatar()
+        self._avatars = {"receive": avatar or load_avatar()}
         self.env = None
         self.spec: SceneSpec | None = None
         self.skills: Skills | None = None
         self._renderer: mujoco.Renderer | None = None
+
+    def avatar(self, pose: str = "receive") -> Avatar:
+        if pose not in self._avatars:
+            self._avatars[pose] = load_avatar(pose=pose)
+        return self._avatars[pose]
 
     @property
     def model(self) -> mujoco.MjModel:
@@ -62,7 +67,7 @@ class HriSim:
         return self.env.data
 
     def load(self, spec: SceneSpec, seed: int | None = None) -> None:
-        xml = build_scene_xml(spec, self.avatar)
+        xml = build_scene_xml(spec, self.avatar(spec.pose))
         self._close_renderer()
         if self.env is None:
             self.env = abc_sim.make_env(

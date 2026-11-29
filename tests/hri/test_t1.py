@@ -3,13 +3,14 @@ import math
 import pytest
 
 from social_hri.observe import policy_image
-from social_hri.scene import Item, Person, SceneSpec
+from social_hri.scene import Item, Person, SceneSpec, load_avatar
 from social_hri.tasks import (
     ROBOT_CAMERA,
     camera_relation,
     item_on_side,
     lateral,
     t1_episodes,
+    t2_episodes,
 )
 
 
@@ -52,6 +53,17 @@ def test_t1_pairs_swap_only_the_instruction(sim):
         labels = [item.label for item in left.spec.items]
         assert len(set(labels)) == 2 and all(len(label) == 2 for label in labels)
     assert {e.meta["camera_relation"] for e in episodes} == {"agree", "disagree"}
+
+
+def test_t1_person_raises_both_hands_symmetrically(sim):
+    assert {e.spec.pose for e in t1_episodes(sim, n_layouts=2, seed=0)} == {"hands_up"}
+    # Handover tasks keep the avatar that offers a hand.
+    assert {e.spec.pose for e in t2_episodes(sim, n_layouts=1, seed=0)} == {"receive"}
+    # The pose must not favour a side: every arm and hand shape has its mirror image across y = 0.
+    shapes = [shape["fromto"] for shape in load_avatar(pose="hands_up").meta["collision"] if shape["type"] == "capsule"]
+    arms = {tuple(round(v, 3) for v in s) for s in shapes if abs(s[1]) > 0.15 and s[2] > 1.0}
+    assert len(arms) == 6
+    assert arms == {(s[0], -s[1], s[2], s[3], -s[4], s[5]) for s in arms}
 
 
 def test_layouts_are_reproducible(sim):

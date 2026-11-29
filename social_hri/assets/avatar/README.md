@@ -6,6 +6,8 @@
 | 라이선스 | CC0 1.0 (제작자 표기) |
 | 변환 | `scripts/hri/build_avatar.py` — meshopt·KTX2 해제, 받기 자세를 정점에 적용, 축을 x=정면·y=왼쪽·z=위로 변환 |
 
+이 폴더는 한 손을 내민 받기 자세이고 T2~T4가 쓴다. T1은 같은 모델에 양손을 든 자세를 적용한 `../avatar_hands_up/`을 쓴다. 두 폴더의 파일 구성은 같다.
+
 파일은 세 개다.
 
 - `avatar.obj` — 삼각형 메시. 단위 m, 원점은 두 발 사이 바닥, **x=정면, y=왼쪽, z=위**.
@@ -24,12 +26,13 @@
    - `source`: 출처·버전·라이선스·변환 내용.
 4. `uv run python -m social_hri.preview`로 렌더를 확인한다.
 
-저장소 밖의 폴더를 쓰려면 환경변수 `HRI_AVATAR_DIR`에 위 세 파일이 든 경로를 지정한다.
+저장소 밖의 폴더를 쓰려면 환경변수 `HRI_AVATAR_DIR`에 위 세 파일이 든 경로를 지정한다. 양손을 든 자세는 `HRI_AVATAR_HANDS_UP_DIR`이다.
 
 ## 기본 아바타 다시 만들기
 
 ```bash
 (cd scripts/hri && npm install)
 uv run python scripts/hri/build_avatar.py            # 받기 자세
+uv run python scripts/hri/build_avatar.py --pose hands_up  # 양손을 든 자세 (../avatar_hands_up/)
 uv run python scripts/hri/build_avatar.py --pose rest  # 원본 A자 자세
 ```

@@ -21,6 +21,12 @@ import abc_sim
 MODELS_DIR = Path(abc_sim.__file__).parent / "models"
 BASE_SCENE_XML = MODELS_DIR / "yam_mug_flip_scene.xml"
 DEFAULT_AVATAR_DIR = Path(__file__).parent / "assets" / "avatar"
+# Asset folder and override variable per avatar pose. "receive" offers one hand over the table;
+# "hands_up" holds both hands up symmetrically, so neither hand is nearer to an item.
+AVATAR_POSES = {
+    "receive": (DEFAULT_AVATAR_DIR, "HRI_AVATAR_DIR"),
+    "hands_up": (DEFAULT_AVATAR_DIR.with_name("avatar_hands_up"), "HRI_AVATAR_HANDS_UP_DIR"),
+}
 
 TABLE_Z = 0.75
 TABLE_X = (0.3025, 0.8975)
@@ -45,8 +51,9 @@ class Avatar:
         return np.asarray(self.meta[key], dtype=float)
 
 
-def load_avatar(directory: str | Path | None = None) -> Avatar:
-    directory = Path(directory or os.environ.get("HRI_AVATAR_DIR") or DEFAULT_AVATAR_DIR)
+def load_avatar(directory: str | Path | None = None, pose: str = "receive") -> Avatar:
+    default, variable = AVATAR_POSES[pose]
+    directory = Path(directory or os.environ.get(variable) or default)
     return Avatar(directory, json.loads((directory / "avatar.json").read_text()))
 
 
@@ -111,6 +118,8 @@ class SceneSpec:
     present_offset: tuple[float, float, float] = (0.0, 0.0, 0.11)
     metadata: dict = field(default_factory=dict)
     props: tuple[Prop, ...] = ()
+    # Avatar pose of every person in the scene; a key of AVATAR_POSES.
+    pose: str = "receive"
 
     def person(self, person_id: str) -> Person:
         return next(p for p in self.persons if p.id == person_id)
@@ -362,7 +371,7 @@ def _add_prop(world: ET.Element, index: int, prop: Prop) -> None:
 
 def build_scene_xml(spec: SceneSpec, avatar: Avatar | None = None) -> str:
     """Return MJCF for the spec; load it with cwd=MODELS_DIR (env.reload_from_xml does)."""
-    avatar = avatar or load_avatar()
+    avatar = avatar or load_avatar(pose=spec.pose)
     missing = missing_assets(item.kind for item in spec.items)
     if missing:
         raise FileNotFoundError(f"{missing[0]} not found: run `uv run python scripts/hri/prepare_ycb.py`")

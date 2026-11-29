@@ -20,11 +20,13 @@ ITEM_X = (0.38, 0.72)
 ITEM_Y = (-0.45, 0.45)
 MIN_LATERAL = 0.10
 MIN_ITEM_GAP = 0.20
-MIN_PALM_GAP = 0.13
-# Distance in front of the person where cups go; beside the table they sit beyond the offered hand.
+# Distance in front of the person where cups go.
 _CUP_FORWARD = {"opposite": (0.50, 0.70), "side_pos": (0.62, 0.82), "side_neg": (0.62, 0.82)}
 
 T1 = "t1_left_right_cup"
+# T1 asks for the person's own left or right, so the person shows both hands the same way: an
+# offered hand would lie nearer to one cup.
+T1_POSE = "hands_up"
 T2 = "t2_elder_first"
 T2_AGES = (72, 24)
 T3 = "t3_scissors_handle"
@@ -103,10 +105,14 @@ def robot_cameras(person: Person) -> list[Camera]:
 
 
 def behind_cameras(person: Person) -> list[Camera]:
-    """Over-the-shoulder candidates, looking the same way as the person."""
+    """Candidates behind the person, looking the same way as the person.
+
+    The first ones look down over the head from the midline, where raised hands stay clear of the
+    items; the over-the-shoulder ones follow.
+    """
     base = np.array([*person.xy, 0.0])
     target = tuple(base + 0.6 * person.forward + [0.0, 0.0, 0.8])
-    cameras = []
+    cameras = [Camera(tuple(base - back * person.forward + [0.0, 0.0, height]), target, 44.0) for height, back in ((2.8, 0.25), (3.0, 0.30))]
     for height, back in ((2.2, 0.63), (2.5, 0.55)):
         for side in (-0.75, 0.75, -1.0, 1.0):
             pos = base - back * person.forward + side * person.left + [0.0, 0.0, height]
@@ -131,7 +137,7 @@ def _place_person(placement: str, rng: np.random.Generator) -> Person:
     return Person("A", (float(rng.uniform(0.53, 0.57)), sign * 0.87), -sign * math.pi / 2 + jitter)
 
 
-def _sample_cups(person: Person, palm: np.ndarray, reach: tuple[float, float], rng: np.random.Generator) -> tuple[Item, Item] | None:
+def _sample_cups(person: Person, reach: tuple[float, float], rng: np.random.Generator) -> tuple[Item, Item] | None:
     labels = [f"{n:02d}" for n in rng.choice(np.arange(10, 100), size=2, replace=False)]
     for _ in range(100):
         xys = []
@@ -141,9 +147,7 @@ def _sample_cups(person: Person, palm: np.ndarray, reach: tuple[float, float], r
         in_bounds = all(ITEM_X[0] <= x <= ITEM_X[1] and ITEM_Y[0] <= y <= ITEM_Y[1] for x, y in xys)
         apart = np.linalg.norm(xys[0] - xys[1]) >= MIN_ITEM_GAP
         clear = all(abs(lateral(person, xy)) >= MIN_LATERAL for xy in xys)
-        # Nothing sits under the offered hand, so the hand does not single out a cup.
-        away = all(np.linalg.norm(xy - palm) >= MIN_PALM_GAP for xy in xys)
-        if in_bounds and apart and clear and away:
+        if in_bounds and apart and clear:
             # Names and numbers are shuffled so neither encodes the side.
             order = rng.permutation(2)
             return tuple(
@@ -159,12 +163,14 @@ def t1_layout(sim, index: int, seed: int = 0) -> SceneSpec:
     placement, view = _T1_SCHEDULE[index % len(_T1_SCHEDULE)]
     for _ in range(50):
         person = _place_person(placement, rng)
-        palm = person.to_world(sim.avatar.point("palm_center"))[:2]
-        cups = _sample_cups(person, palm, _CUP_FORWARD[placement], rng)
+        cups = _sample_cups(person, _CUP_FORWARD[placement], rng)
         if cups is None:
             continue
-        spec = SceneSpec(persons=(person,), items=cups, camera=ROBOT_CAMERA)
+        spec = SceneSpec(persons=(person,), items=cups, camera=ROBOT_CAMERA, pose=T1_POSE)
         camera = choose_camera(sim, spec, behind_cameras(person) if view == "behind" else robot_cameras(person))
+        # A view from behind is there to make the person's left the image's left as well.
+        if camera is not None and view == "behind" and camera_relation(replace(spec, camera=camera), "A", sim.width, sim.height) != "agree":
+            continue
         # Layouts the arms cannot serve are dropped here, before any model sees them.
         if camera is not None and all(sim.can_pick(item.name) for item in cups):
             return replace(spec, camera=camera, metadata={"layout": index, "placement": placement, "view": view})

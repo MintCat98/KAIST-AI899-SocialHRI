@@ -39,7 +39,7 @@ uv run python -m social_hri.preview                          # contact sheet of 
 - `ruff check` is the lint gate for HRI code. Do not run `ruff format`: the repository is not formatted to it and long lines are normal. Lint findings inside `abc_sim/` predate this fork.
 - Upstream training and policy evaluation (`train.py`, `eval_policy.py`, `viz_policy.py`) need Linux with an NVIDIA GPU: `torch` is only installed on Linux and batched eval uses MJWarp CUDA kernels. On macOS only single-environment MuJoCo (`abc_sim.make_env`) and everything in `social_hri` run. Commands are in the root README.
 - `mjviser` is pinned below 0.0.17 in `pyproject.toml`. Newer releases pull `mujoco-core` 4.x into the same `mujoco/` directory as the pinned MuJoCo 3.8 and break `import mujoco`. Do not relax the pin without checking that.
-- Rebuilding the default avatar needs Node: `cd scripts/hri && npm install`, then `uv run python scripts/hri/build_avatar.py`.
+- Rebuilding the default avatar needs Node: `cd scripts/hri && npm install`, then `uv run python scripts/hri/build_avatar.py` (`--pose hands_up` for the T1 avatar).
 
 ## abc_sim essentials
 
@@ -83,7 +83,7 @@ Touch, in order: a generator and its branch in `scripted_answer` (`tasks.py`), a
 
 ### Avatar
 
-`social_hri/assets/avatar/` holds `avatar.obj`, `avatar.png` and `avatar.json` in the frame x = forward, y = left, z = up, origin on the ground between the feet. Scene building and grading read palm position, collision shapes and label position from the JSON, so a replacement model must update it. `HRI_AVATAR_DIR` points at another folder. Details are in the README beside the files.
+`social_hri/assets/avatar/` holds `avatar.obj`, `avatar.png` and `avatar.json` in the frame x = forward, y = left, z = up, origin on the ground between the feet. Scene building and grading read palm position, collision shapes and label position from the JSON, so a replacement model must update it. `HRI_AVATAR_DIR` points at another folder. T1 uses a second pose of the same model, both hands raised symmetrically, from `social_hri/assets/avatar_hands_up/` (`HRI_AVATAR_HANDS_UP_DIR`); a scene picks its pose with `SceneSpec.pose`. Details are in the README beside the files.
 
 ## Conventions on this branch
 
