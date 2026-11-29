@@ -6,10 +6,10 @@ from inspect_robots import eval as run_eval
 from social_hri import grading
 from social_hri.embodiment import HriEmbodiment
 from social_hri.models import ReplayModel
-from social_hri.policy import CodePolicy
+from social_hri.policy import SYSTEM_PROMPT, CodePolicy
 from social_hri.scene import item_joint
 from social_hri.skills import GRIP, OPEN, Skills
-from social_hri.tasks import t1_episodes, to_task
+from social_hri.tasks import t1_episodes, t4_episodes, to_task
 
 
 class Capture:
@@ -118,6 +118,14 @@ def test_model_request_carries_no_answer(sim, episode):
     for hidden in (*(item.name for item in episode.spec.items), "target_item", "camera_relation", "cup_"):
         assert hidden not in text
     assert episode.instruction in request.text and request.image_png[:4] == b"\x89PNG"
+
+
+def test_system_prompt_id_example_is_never_a_real_label(sim):
+    # The prompt shows robot.pick("07") to say that IDs are strings; a label that could occur in a
+    # scene would point at an object.
+    assert 'robot.pick("07")' in SYSTEM_PROMPT
+    episodes = [e for make in (t1_episodes, t4_episodes) for e in make(sim, 2, 0)]
+    assert episodes and all(int(item.label) >= 10 for e in episodes for item in e.spec.items)
 
 
 def test_request_view_sends_the_named_camera_on_the_next_reply(sim, episode, tmp_path):

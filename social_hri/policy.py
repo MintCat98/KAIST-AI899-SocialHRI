@@ -57,6 +57,8 @@ Rules
 on numbers, and calls to the robot API. No imports, loops, helper functions or other names.
 - Objects carry number labels and people carry letter labels drawn in the image. The labels \
 are arbitrary and say nothing about the task.
+- object_id and person_id are strings: write the label in quotes exactly as drawn, for example \
+robot.pick("07"), not robot.pick(7).
 - Budget per episode: at most {max_responses} replies and {max_skills} skill calls. A reply \
 that is rejected still counts.
 - Ending the episode is not counted as success; the scene is checked independently."""
