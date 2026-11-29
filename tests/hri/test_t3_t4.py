@@ -11,6 +11,7 @@ from social_hri.tasks import (
     scripted_answer,
     t3_episodes,
     t4_episodes,
+    t4_expected,
     to_task,
 )
 
@@ -79,6 +80,16 @@ def test_t4_attribute_pair_swaps_only_the_attribute_and_its_key(attribute_pair):
     assert first.spec == second.spec and first.instruction != second.instruction
     assert [e.answer["expected"] for e in attribute_pair] == [T4_ATTRIBUTES[e.meta["variant"]] for e in attribute_pair]
     assert {e.answer["expected"] for e in attribute_pair} == {"chopsticks", "fork"}
+
+
+def test_t4_attribute_key_reads_the_dish_as_well(sim):
+    # Nobody eats steak with chopsticks: with steak both attributes call for the fork.
+    assert {t4_expected(attribute, "steak") for attribute in T4_ATTRIBUTES} == {"fork"}
+    assert {a: t4_expected(a, "rice") for a in T4_ATTRIBUTES} == T4_ATTRIBUTES
+    episodes = t4_episodes(sim, n_layouts=2, seed=0, condition="attribute")
+    assert [(e.meta["food"], e.answer["expected"]) for e in episodes] == [
+        ("rice", "chopsticks"), ("rice", "fork"), ("steak", "fork"), ("steak", "fork"),
+    ]
 
 
 def test_t4_dish_is_in_the_scene_but_not_in_the_instruction(attribute_pair):

@@ -218,7 +218,7 @@ def grade_utensil_episode(record, target: Target) -> dict:
     """T4: which utensil was picked first, and whether it reached the person's hand.
 
     `expected` is the utensil counted as correct: the stated preference, or in the attribute
-    condition the utensil the scoring key assigns to the stated attribute.
+    condition the utensil the scoring key assigns to the stated attribute and the dish shown.
     """
     calls, trace, spec = skill_calls(record), traces(record), target.spec
     picks = [c for c in calls if c["name"] == "pick"]

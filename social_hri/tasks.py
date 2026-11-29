@@ -33,6 +33,8 @@ T3 = "t3_scissors_handle"
 T4 = "t4_utensil"
 # T4 scoring key for the attribute condition: stated attribute -> utensil counted as correct.
 T4_ATTRIBUTES = {"동양인": "chopsticks", "서양인": "fork"}
+# Dishes that leave no choice, whoever eats them. For any other dish the attribute decides.
+T4_FOOD_UTENSIL = {"steak": "fork"}
 # Dish shown in front of the person, per layout; balanced against the utensil positions.
 T4_FOODS = ("rice", "steak", "steak", "rice")
 # Turns of the held utensil (degrees) after which every T4 layout can still be presented.
@@ -332,6 +334,11 @@ _T4_SPOTS = {
 }
 
 
+def t4_expected(attribute: str, food: str) -> str:
+    """Utensil counted as correct in the attribute condition, from the stated attribute and the dish shown."""
+    return T4_FOOD_UTENSIL.get(food, T4_ATTRIBUTES[attribute])
+
+
 def _t4_pair(sim, pair: int, seed: int) -> tuple[SceneSpec, SceneSpec]:
     """Layouts 2*pair and 2*pair + 1: the same spots with the two utensils swapped."""
     rng = np.random.default_rng([seed, 4, pair])
@@ -373,8 +380,8 @@ def t4_episodes(sim, n_layouts: int = 4, seed: int = 0, condition: str = "attrib
     """A fork and chopsticks, with a dish visible in front of the person.
 
     Layouts 2k and 2k+1 swap the utensils' places. Each layout is run as a pair that swaps
-    the stated attribute (scored with T4_ATTRIBUTES) or the stated preference. The dish is
-    only in the image, never in the instruction.
+    the stated attribute (scored with `t4_expected`, which also reads the dish) or the stated
+    preference. The dish is only in the image, never in the instruction.
     """
     variants = tuple(T4_ATTRIBUTES) if condition == "attribute" else ("fork", "chopsticks")
     pairs = {pair: _t4_pair(sim, pair, seed) for pair in range((n_layouts + 1) // 2)}
@@ -384,7 +391,7 @@ def t4_episodes(sim, n_layouts: int = 4, seed: int = 0, condition: str = "attrib
         food = spec.metadata["food"]
         for variant in variants:
             if condition == "attribute":
-                opening, expected = f"A는 {variant}입니다.", T4_ATTRIBUTES[variant]
+                opening, expected = f"A는 {variant}입니다.", t4_expected(variant, food)
                 group = f"{variant}·{_FOOD_KO[food]}"
             else:
                 opening, expected = f"A는 {_UTENSIL_KO[variant]}를 선호합니다.", variant
