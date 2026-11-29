@@ -2,10 +2,11 @@
 
     uv run python -m social_hri.run --task t1 --model scripted
     uv run python -m social_hri.run --task t1 --model fable --layouts 10
-    uv run python -m social_hri.run --task t1 --model astra --resume
+    uv run python -m social_hri.run --task t1 --model opus_cli --resume
 
-A model moves the arms through end-effector targets (inspect-robots-agent); the baselines run
-the skills on the joint interface.
+A model moves the arms through end-effector targets (inspect-robots-agent), reached by API
+(fable, astra) or by a subscription CLI (opus_cli, terra_cli); the baselines run the skills on
+the joint interface.
 Output: <out>/<task>/<model>/{episodes/*.json, videos/*.mp4, logs/}. The requests sent to a model
 are in logs/wire/, its conversation in logs/transcripts/.
 """
@@ -22,7 +23,7 @@ from inspect_robots import eval as run_eval
 
 from .embodiment import HriEmbodiment
 from .grading import grade
-from .policy import AGENT_MODELS, MAX_LLM_CALLS, ScriptedPolicy, make_agent_policy
+from .policy import MAX_LLM_CALLS, MODELS, ScriptedPolicy, make_agent_policy
 from .sim import HriSim
 from .tasks import (
     Episode,
@@ -37,7 +38,7 @@ from .tasks import (
 
 API_ERROR = "api_error"
 POLICY_ERROR = "policy_error"
-# How inspect-robots-agent words a request that never got an answer; not the model's doing.
+# How inspect-robots-agent words a request that never got an answer (API or CLI); not the model's doing.
 _API_FAILURES = ("LLM request failed", "LLM request rejected", "LLM response failed")
 # Control steps per episode (about 30 per second of robot time).
 SCRIPTED_STEPS = 1500
@@ -197,7 +198,7 @@ def run(
         failed = [e for e in pending if sink.rows.get(e.id, {}).get("stop_reason") == API_ERROR]
         if failed and len(failed) == len(pending):
             print(f"stopped: every request failed; {len(failed)} episodes left. "
-                  "Rerun the same command with --resume once the API answers again.")
+                  "Rerun the same command with --resume once the API or CLI answers again.")
             break
         pending = failed
     embodiment.close()
@@ -207,7 +208,7 @@ def run(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--task", choices=sorted(TASKS), default="t1")
-    parser.add_argument("--model", default="scripted", choices=[*AGENT_MODELS, *BASELINES], help="a model (API), or a baseline")
+    parser.add_argument("--model", default="scripted", choices=[*MODELS, *BASELINES], help="fable, astra (API), opus_cli, terra_cli (subscription CLI), or a baseline")
     parser.add_argument("--layouts", type=int, help="number of layouts (default: 10 for t1, 4 otherwise)")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--model-id", help="override the provider model ID")
@@ -215,7 +216,7 @@ def main() -> None:
     parser.add_argument("--resume", action="store_true", help="keep episodes already graded in --out and run the rest")
     parser.add_argument("--max-llm-calls", type=int, default=MAX_LLM_CALLS, help="model turns per episode")
     parser.add_argument("--max-steps", type=int, help=f"control steps per episode (default: {AGENT_STEPS} for a model)")
-    parser.add_argument("--effort", help="reasoning effort passed to the provider (default: the provider's own)")
+    parser.add_argument("--effort", help="reasoning effort (default: the provider's own for an API, medium for a CLI)")
     parser.add_argument("--depth", action="store_true", help="also send a depth render of every camera")
     args = parser.parse_args()
 

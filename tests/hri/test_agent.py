@@ -109,7 +109,7 @@ def test_models_use_their_provider_wire_and_defaults():
     assert (astra.model, astra.wire, astra.effort) == ("gpt-test", "responses", "low")
     assert fable.effort is None and fable.max_llm_calls == 60
     with pytest.raises(ValueError):
-        make_agent_policy("opus_cli", env=KEYS)
+        make_agent_policy("no_such_model", env=KEYS)
 
 
 def test_resume_keeps_only_graded_episodes(tmp_path):

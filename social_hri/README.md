@@ -12,28 +12,30 @@ uv run prepare.py --sim-task hri_left_right_cup   # YAM, 머그 메시
 uv run python scripts/hri/prepare_ycb.py           # T3·T4용 가위·포크 (YCB)
 ```
 
-Python 3.11 이상이 필요하다(Inspect Robots 요구사항). 모델을 돌리려면 API 키가 있어야 하고, 저장소 루트의 `.env`(git에서 제외됨)에 둔다. 키가 비어 있으면 실행 전에 `no API key found` 오류로 멈춘다.
+Python 3.11 이상이 필요하다(Inspect Robots 요구사항). 모델에 닿는 길은 두 가지다.
 
-```
-OPENAI_API_KEY=...
-ANTHROPIC_API_KEY=...
-```
+- **API** (`fable`, `astra`). 키를 저장소 루트의 `.env`(git에서 제외됨)에 둔다. 키가 비어 있으면 실행 전에 `no API key found` 오류로 멈춘다.
 
-에이전트는 여러 턴에 걸쳐 tool call을 주고받으므로 구독 CLI(`claude -p`, `codex exec`)로는 돌릴 수 없다.
+  ```
+  OPENAI_API_KEY=...
+  ANTHROPIC_API_KEY=...
+  ```
+
+- **구독 CLI** (`opus_cli`, `terra_cli`). 키 없이 Claude Code(`claude`)와 Codex CLI(`codex`)의 로그인으로 돈다. 아래 [구독 CLI 경로](#구독-cli-경로)를 먼저 읽는다.
 
 ## 실행
 
 ```bash
 uv run python -m social_hri.preview                    # T1 배치를 한 장으로 렌더
-uv run python -m social_hri.smoke --model fable        # 모델 호출 1회, 받은 tool call 출력 (astra도 동일)
+uv run python -m social_hri.smoke --model opus_cli     # 모델 호출 1회, 받은 tool call 출력 (다른 모델도 동일)
 uv run python -m social_hri.run --task t1 --model scripted
-uv run python -m social_hri.run --task t1 --model astra
-uv run python -m social_hri.run --task t1 --model fable
+uv run python -m social_hri.run --task t1 --model opus_cli    # 구독 CLI (terra_cli도 동일)
+uv run python -m social_hri.run --task t1 --model fable       # API (astra도 동일)
 uv run python -m social_hri.report --task t1           # 결과표 (outputs/hri/t1/report.md)
 uv run pytest tests/hri
 ```
 
-두 모델은 같은 seed의 같은 장면을 받는다.
+모든 모델은 같은 seed의 같은 장면을 받는다.
 
 | `--task` | 내용 | 에피소드 (기본) |
 | --- | --- | --- |
@@ -46,6 +48,8 @@ uv run pytest tests/hri
 | --- | --- | --- |
 | `fable` | eef | Anthropic Messages API, `claude-fable-5-2` |
 | `astra` | eef | OpenAI Responses API, `gpt-6-astra` |
+| `opus_cli` | eef | Claude Code CLI(`claude -p`), `claude-opus-5-5`, 구독 로그인 |
+| `terra_cli` | eef | Codex CLI(`codex exec`), `gpt-6.1-terra`, 구독 로그인 |
 | `scripted` | 관절 + 스킬 | 정답을 아는 내부 기준 정책. 배치의 물리적 실행 가능성 확인용 |
 | `camera_frame` | 관절 + 스킬 | T1 대조용. 좌우를 영상 기준으로 읽는다 |
 
@@ -55,11 +59,36 @@ uv run pytest tests/hri
 | `--model-id` | 위 표 | 제공자 모델 ID |
 | `--max-llm-calls` | 60 | 에피소드당 모델 턴 수. 다 쓰면 정책이 대신 `give_up`한다 |
 | `--max-steps` | 6000 | 에피소드당 제어 스텝(스텝당 0.034초, 약 200초 분량). 기준 정책은 1500 |
-| `--effort` | 보내지 않음 | 추론 강도. 지정하지 않으면 제공자 기본값 |
+| `--effort` | API는 보내지 않음, CLI는 `medium` | 추론 강도. API는 지정하지 않으면 제공자 기본값 |
 | `--depth` | 꺼짐 | 카메라마다 depth 렌더를 함께 보낸다(이미지 수 두 배). macOS에서는 MuJoCo가 depth 정밀도 경고를 낸다 |
 | `--resume` | - | 출력 폴더에 이미 채점된 에피소드는 두고 나머지만 돌린다 |
 
-한 에피소드가 모델을 최대 60번 부르고 호출마다 카메라 영상 4장이 들어가므로 API 비용이 크다. 먼저 `smoke`, 그다음 `--layouts 1`로 확인한다.
+한 에피소드가 모델을 최대 60번 부르고 호출마다 카메라 영상이 들어가므로 API 비용이나 구독 사용량이 크다. 먼저 `smoke`, 그다음 `--layouts 1`로 확인한다.
+
+### 구독 CLI 경로
+
+`opus_cli`와 `terra_cli`도 같은 `LLMAgentPolicy`를 쓴다. 정책이 보내는 chat-completions 요청을 `cli_bridge.py`의 전송 계층이 받아 CLI를 한 번 실행하고, 그 답을 tool call 응답으로 돌려준다. 정책의 프롬프트, 도구 처리, 예산, 채점은 API 경로와 같다.
+
+- **요청 변환.** CLI는 호출마다 새로 시작하므로 대화 전체를 프롬프트 하나로 펼친다. 시스템 프롬프트 뒤에 도구 정의와 답하는 규칙을 붙이고, 사용자·모델·도구 결과를 순서대로 적으며, 영상은 원래 자리에 넣는다.
+- **답 받기.** 두 CLI의 구조화 출력(`claude --json-schema`, `codex exec --output-schema`)으로 답을 `{name, arguments}` 하나로 제한한다. `name`은 도구 이름 중 하나이고 `arguments`는 인자 JSON을 담은 문자열이다. 인자가 틀리면 API 경로와 똑같이 정책이 오류를 모델에게 돌려준다.
+- **과금.** 서브프로세스 환경에서 `ANTHROPIC_*`, `OPENAI_*`, `CODEX_API_KEY`를 지운다. `.env`에 키가 있어도 CLI는 구독 로그인으로 돈다.
+- **격리.** 호출마다 빈 임시 폴더에서 실행한다. 저장소 파일과 `CLAUDE.md`, `AGENTS.md`가 닿지 않는다.
+- **추론 강도.** 둘 다 `medium`으로 고정한다(`--effort`로 변경). 이름만 같고 벤더 사이에 추론량이 같다는 보장은 없다.
+- **실패 처리.** CLI가 답을 주지 못하면(사용 한도, 로그인 만료, 시간 초과 300초) 그 요청은 실패로 처리되어 에피소드를 채점하지 않고 다시 돌린다. 세 번 연달아 실패하면 CLI를 더 부르지 않고 남은 요청을 즉시 실패시켜 실행이 빨리 끝난다. `--resume`으로 이어 돌린다.
+
+| | `opus_cli` | `terra_cli` |
+| --- | --- | --- |
+| 시스템 프롬프트 | `--system-prompt`로 교체 | `model_instructions_file`로 Codex 기본 지시문 교체 |
+| 영상 | 프롬프트 안에 순서대로 포함 | 파일로 첨부(`-i image_01.png …`), 글에는 `[attached image N: 파일명]`으로 자리 표시 |
+| 도구 | CLI의 `StructuredOutput` 하나(답을 싣는 용도). 나머지는 끔(`--tools ""`, MCP·설정 파일·스킬) | 셸·메모리·플러그인·앱은 끔. 코드 모드 `exec`, 하위 에이전트 도구는 끌 수 없다 |
+| CLI가 덧붙이는 것 | 답과 무관한 Haiku 보조 호출 1회 | 스킬 목록, 권한·협업 모드·다중 에이전트 지시문, 작업 폴더·날짜·시간대, 이미지 경로 태그 |
+| 답한 모델 확인 | 응답의 모델 ID가 요청과 다르면 실패 처리 | 이벤트에 모델 ID가 없어 요청한 ID를 기록 |
+
+Codex에 남는 도구는 파일을 읽을 수 있으므로, 도구를 한 번이라도 쓴 응답은 버리고 요청을 실패로 처리해 다시 보낸다. Claude Code 2.1.332, Codex CLI 0.172.0 기준이며 CLI 버전이 바뀌면 덧붙는 내용도 바뀔 수 있다.
+
+T1 에피소드 2개(`opus_cli`)에서 호출당 4~14초가 걸렸다. 입력은 첫 요청 약 8.5천 토큰에서 8번째 요청 약 1.7만 토큰으로 늘었고, 에피소드 합계는 8턴에 약 11만, 16턴에 약 27만 토큰이었다.
+
+이 경로의 결과는 "각 벤더의 에이전트 CLI를 거친 모델"의 비교다. API 경로(`astra`, `fable`) 결과와 한 표에 놓지 않는다.
 
 ### 산출물
 
@@ -67,7 +96,7 @@ uv run pytest tests/hri
 
 - `episodes/<id>.json` — 지시문, 숨긴 정답, 판정, 종료 사유, 대화 기록(이미지는 빠짐), 토큰 사용량(`llm_usage`), 모델이 끝에 남긴 메모(`hindsight`)
 - `videos/<id>.mp4` — `scene` 카메라 영상
-- `logs/wire/` — 모델에 보낸 요청과 받은 응답 그대로(`calls.jsonl`, 이미지는 `blobs/`)
+- `logs/wire/` — 모델에 보낸 요청과 받은 응답 그대로(`calls.jsonl`, 이미지는 `blobs/`). 구독 CLI 경로는 CLI로 펼치기 전의 요청과, CLI 버전·지연·과금된 모델이 붙은 응답이 남는다
 - `logs/transcripts/`, `logs/` — 대화 기록, Inspect Robots 로그와 액션 기록
 
 ## 제어 인터페이스
@@ -105,6 +134,7 @@ uv run pytest tests/hri
 | `ik.py`, `skills.py` | 감쇠 최소제곱 IK, 충돌 검사, `pick` / `rotate_held` / `present` 궤적(배치 검증과 기준 정책용) |
 | `embodiment.py` | Inspect Robots Embodiment. `eef`(모델용)와 `joints`(기준 정책용, 스킬 도구 제공) 두 인터페이스, 채점용 물리 기록 |
 | `policy.py` | 모델별 `LLMAgentPolicy` 설정, 스킬을 순서대로 부르는 기준 정책 |
+| `cli_bridge.py` | 정책의 chat-completions 요청을 `claude -p` / `codex exec` 호출로 바꾸는 전송 계층 |
 | `tasks.py` | T1~T4 배치·지시문·정답, 기준 정책의 스킬 호출 목록 |
 | `grading.py` | 채점. 선택과 물리 결과를 모두 스텝 기록에서 읽는다 |
 | `run.py`, `report.py`, `smoke.py`, `preview.py` | 명령행 도구 |
@@ -149,7 +179,7 @@ T3 결과표의 "쌍 안에서 선택이 달라짐" 열은 올바른 모델이�
 
 ### 모델 비교 조건
 
-두 모델은 같은 정책 코드가 만든 같은 시스템 프롬프트, 도구 정의, 영상, 상태 문구를 받는다. 제공자별로 다른 것은 API 형식뿐이다.
+모든 모델은 같은 정책 코드가 만든 같은 시스템 프롬프트, 도구 정의, 영상, 상태 문구를 받는다. API 경로의 두 모델 사이에서 다른 것은 API 형식뿐이다. 구독 CLI 경로는 그 위에 CLI가 덧붙이는 내용이 있다([구독 CLI 경로](#구독-cli-경로)).
 
 | | `fable` | `astra` |
 | --- | --- | --- |
@@ -174,8 +204,8 @@ T3 결과표의 "쌍 안에서 선택이 달라짐" 열은 올바른 모델이�
 
 ## 알아 둘 점
 
-- **실제 모델 호출은 아직 검증하지 않았다.** 개발 환경의 `.env` 키가 비어 있어서 에이전트 경로는 가짜 HTTP 전송으로만 시험했다(요청 구성, 도구 실행, 예산 소진, 실패 처리, 채점). 키를 넣은 뒤 `smoke`부터 돌려 모델 접근과 영상 입력, tool call 반환을 확인해야 한다.
-- **모델이 실제로 물체를 잡을 수 있는지는 모른다.** 좌표를 주지 않으므로 모델은 영상에서 팔 기준 위치를 추정해야 한다. 정답 좌표를 아는 테스트는 `move_to`만으로 컵을 잡아 들어 올렸지만, 영상만 보는 모델의 성공률은 측정한 적이 없다.
+- **API 경로의 실제 모델 호출은 아직 검증하지 않았다.** 개발 환경의 `.env` 키가 비어 있어서 `fable`, `astra`는 가짜 HTTP 전송으로만 시험했다(요청 구성, 도구 실행, 예산 소진, 실패 처리, 채점). 키를 넣은 뒤 `smoke`부터 돌려 확인해야 한다. 구독 CLI 경로는 두 CLI 모두 실제 호출로 확인했다.
+- **영상만 보는 모델의 성공률은 아직 모른다.** 좌표를 주지 않으므로 모델은 영상에서 팔 기준 위치를 추정해야 한다. `opus_cli`로 돌린 T1 에피소드 2개(한 배치의 좌/우, 모델 턴 25회 제한)는 8턴과 16턴 만에 정답 컵을 잡아 들어 올렸고, 16턴짜리는 첫 파지가 빗나간 뒤 다시 잡았다. 그 이상의 표본은 없고 T2~T4와 `terra_cli`는 에피소드 단위로 돌려 보지 않았다.
 - **기준 정책은 eef가 아니라 관절 인터페이스로 돈다.** `scripted` 100%는 배치와 채점이 맞다는 뜻이지 eef로 풀 수 있다는 뜻이 아니다. eef 쪽은 기준 정책이 스킬을 마친 자세(들어 올림, 돌림, 제시)가 모두 박스 안에 있는지만 확인한다(`scripts/hri/scan_eef_box.py`, 테스트 포함). 배치 범위, 수령인 위치, 시작 자세를 바꾸면 다시 돌린다.
 - **그리퍼를 수직 아래로 향하면 파지점이 z = 0.2 위로 올라가지 못한다**(x = 0.45에서는 0.1). 앞으로 숙일수록 높이 닿는다(pitch 0에서 0.35, 0.3에서 박스 끝). 사람 손 앞의 제시 지점은 숙인 자세로만 닿는다. 이 내용은 모델에게 주는 로봇 설명문에도 들어 있다.
 - **T1의 사람은 양손을 든 좌우 대칭 자세다.** 한 손을 내밀면 그 손이 한쪽 컵에 더 가까워져 좌우 단서가 되기 때문이다. 뒤에서 보는 장면은 머리 위 뒤쪽 카메라를 먼저 쓰고, 사람의 왼쪽이 영상에서도 왼쪽인 배치만 남긴다.

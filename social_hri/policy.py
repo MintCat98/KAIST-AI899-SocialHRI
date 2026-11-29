@@ -3,6 +3,8 @@
 The agent is `LLMAgentPolicy` from inspect-robots-agent, unchanged: every turn the model gets
 the camera images and the arms' own state and answers with one tool call (`move_to`, `sleep`,
 `done`, `give_up`). It never receives the scene object, so nothing hidden can reach it.
+A model is reached through its provider's API, or through a logged-in subscription CLI that
+`cli_bridge` puts behind the same policy.
 """
 
 from __future__ import annotations
@@ -14,12 +16,19 @@ from inspect_robots.spaces import ActionSemantics, Box, ObservationSpace
 from inspect_robots.types import DONE, GIVE_UP, ActionChunk, Observation, Termination
 from inspect_robots_agent import LLMAgentPolicy
 
+from .cli_bridge import BASE_URL, ClaudeCli, CliTransport, CodexCli
+
 # Model and API wire per provider; the wire is the provider's own, where tool calls and
 # reasoning work together. Sampling and effort are left to the provider unless asked for.
 AGENT_MODELS = {
     "fable": {"model": "anthropic/claude-fable-5-2", "wire": "messages"},
     "astra": {"model": "openai/gpt-6-astra", "wire": "responses"},
 }
+# Subscription CLIs: name -> (CLI wrapper, model). No API key is used or needed.
+CLI_MODELS = {"opus_cli": (ClaudeCli, "claude-opus-5-5"), "terra_cli": (CodexCli, "gpt-6.1-terra")}
+# Both CLIs take a named effort; one fixed level keeps the two runs alike unless another is asked for.
+CLI_EFFORT = "medium"
+MODELS = (*AGENT_MODELS, *CLI_MODELS)
 MAX_LLM_CALLS = 60
 
 
@@ -30,15 +39,23 @@ def make_agent_policy(
     max_llm_calls: int = MAX_LLM_CALLS,
     effort: str | None = None,
     depth: bool = False,
+    cli_runner=None,
     **overrides,
 ) -> LLMAgentPolicy:
-    if name not in AGENT_MODELS:
-        raise ValueError(f"unknown model {name!r}; choose from {sorted(AGENT_MODELS)}")
-    config = dict(AGENT_MODELS[name])
-    if model_id:
-        config["model"] = f"{config['model'].split('/')[0]}/{model_id}"
-    if effort is not None:
-        config["effort"] = effort
+    """`cli_runner` replaces the subprocess call of a CLI model; `overrides` go to the policy (both for tests)."""
+    if name in CLI_MODELS:
+        cli, model = CLI_MODELS[name]
+        engine = cli(model_id or model, effort or CLI_EFFORT, **({} if cli_runner is None else {"runner": cli_runner}))
+        # The policy sees an OpenAI-compatible endpoint; `env={}` keeps every API key away from it.
+        config = {"model": engine.model, "wire": "chat", "base_url": BASE_URL, "transport": CliTransport(engine), "env": {}}
+    elif name in AGENT_MODELS:
+        config = dict(AGENT_MODELS[name])
+        if model_id:
+            config["model"] = f"{config['model'].split('/')[0]}/{model_id}"
+        if effort is not None:
+            config["effort"] = effort
+    else:
+        raise ValueError(f"unknown model {name!r}; choose from {sorted(MODELS)}")
     config.update(max_llm_calls=max_llm_calls, images="always", depth="render" if depth else "off")
     return LLMAgentPolicy(**{**config, **overrides})
 

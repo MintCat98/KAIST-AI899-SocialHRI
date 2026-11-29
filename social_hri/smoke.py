@@ -1,7 +1,7 @@
-"""One model turn on a T1 scene: checks API access, image input and the tool call returned (no robot motion).
+"""One model turn on a T1 scene: checks model access, image input and the tool call returned (no robot motion).
 
     uv run python -m social_hri.smoke --model fable
-    uv run python -m social_hri.smoke --model astra
+    uv run python -m social_hri.smoke --model opus_cli
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import argparse
 import json
 
 from .embodiment import HriEmbodiment
-from .policy import AGENT_MODELS, make_agent_policy
+from .policy import MODELS, make_agent_policy
 from .run import load_dotenv
 from .sim import HriSim
 from .tasks import t1_episodes, to_task
@@ -18,7 +18,7 @@ from .tasks import t1_episodes, to_task
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--model", choices=sorted(AGENT_MODELS), required=True)
+    parser.add_argument("--model", choices=sorted(MODELS), required=True)
     parser.add_argument("--model-id", help="override the provider model ID")
     args = parser.parse_args()
 
