@@ -145,6 +145,14 @@ class HriSim:
         self._renderer.update_scene(self.data, camera=camera)
         return self._renderer.render().copy()
 
+    def render_depth(self, camera: str = POLICY_CAMERA) -> np.ndarray:
+        """Metric depth image (m) of a camera."""
+        self.render(camera)
+        self._renderer.enable_depth_rendering()
+        depth = self._renderer.render().astype(np.float64)
+        self._renderer.disable_depth_rendering()
+        return depth
+
     def _close_renderer(self) -> None:
         if self._renderer is not None:
             self._renderer.close()

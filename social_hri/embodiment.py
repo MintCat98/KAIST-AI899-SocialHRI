@@ -28,17 +28,14 @@ from inspect_robots.types import Action, ActionChunk, Observation, StepResult
 
 from . import eef
 from .ik import SIDES
-from .observe import policy_image
 from .scene import POLICY_CAMERA, item_body, item_site, person_body, person_site
 from .sim import HriSim
 from .skills import ARM, GRIP, PAD_CENTRE, SETTLE_STEPS, SkillError
 from .tasks import Episode
 
 CONTROLS = ("eef", "joints")
-CAMERAS = ("scene", "wrist", "top")
-_WRIST_CAMERA = {"left": "left", "right": "right"}
-# Camera names a model sees in eef control -> cameras of the scene.
-EEF_CAMERAS = {"scene": POLICY_CAMERA, "top": "top", "left_wrist": "left", "right_wrist": "right"}
+# Camera names a policy sees -> cameras of the scene.
+CAMERAS = {"scene": POLICY_CAMERA, "top": "top", "left_wrist": "left", "right_wrist": "right"}
 _JOINT_LABELS = tuple(f"{side}_{name}" for side in SIDES for name in (*[f"joint{i}" for i in range(1, 7)], "gripper"))
 
 
@@ -78,14 +75,16 @@ class HriEmbodiment:
         episodes: Iterable[Episode],
         *,
         sim: HriSim | None = None,
-        control: str = "joints",
+        control: str = "eef",
         arm: str = "auto",
         video_every: int = 3,
+        depth: bool = False,
     ):
         if control not in CONTROLS:
             raise ValueError(f"control must be one of {CONTROLS}, got {control!r}")
         self.sim = sim or HriSim()
         self.control = control
+        self.depth = depth
         self.episodes = {episode.id: episode for episode in episodes}
         self.arm = arm
         self.video_every = video_every
@@ -102,12 +101,10 @@ class HriEmbodiment:
         self._trackers: dict[str, eef.ArmTracker] = {}
         self._gripper_cmd = {side: 1.0 for side in SIDES}
 
+        cameras = tuple(CameraSpec(name, self.sim.height, self.sim.width) for name in CAMERAS)
         if control == "eef":
             action_space = eef.action_space()
-            observation_space = ObservationSpace(
-                cameras=tuple(CameraSpec(name, self.sim.height, self.sim.width) for name in EEF_CAMERAS),
-                state=eef.state_spec(),
-            )
+            observation_space = ObservationSpace(cameras=cameras, state=eef.state_spec())
             name, docs = "yam-social-hri-eef", eef.DOCS
         else:
             low = np.array([-3.2] * 6 + [0.0] + [-3.2] * 6 + [0.0])
@@ -118,10 +115,7 @@ class HriEmbodiment:
                 high=high,
                 semantics=ActionSemantics(control_mode="joint_pos", gripper="continuous", dim_labels=_JOINT_LABELS),
             )
-            observation_space = ObservationSpace(
-                cameras=tuple(CameraSpec(name, self.sim.height, self.sim.width) for name in CAMERAS),
-                state_keys=frozenset({"joint_pos", "holding"}),
-            )
+            observation_space = ObservationSpace(cameras=cameras, state_keys=frozenset({"joint_pos"}))
             name = "yam-social-hri"
             docs = "Bimanual I2RT YAM at a table with a standing person; driven through pick/rotate_held/present."
         self.info = EmbodimentInfo(
@@ -202,26 +196,18 @@ class HriEmbodiment:
 
     def _observe(self, instruction: str | None, extra: dict | None = None) -> Observation:
         sim, state = self.sim, self.sim.state()
-        if self.control == "eef":
-            pose = [self._trackers[side].observe(state[ARM[side]], state[GRIP[side]]) for side in SIDES]
-            return Observation(
-                images=_LazyImages({name: (lambda camera=camera: sim.render(camera)) for name, camera in EEF_CAMERAS.items()}),
-                state={eef.EEF_STATE: np.concatenate(pose), "joint_pos": state},
-                instruction=instruction,
-                extra=extra or {},
-            )
-        wrist = _WRIST_CAMERA[sim.skills.held_side or "right"]
-        images = _LazyImages(
-            {
-                "scene": lambda: policy_image(sim),
-                "wrist": lambda: policy_image(sim, wrist),
-                "top": lambda: policy_image(sim, "top"),
-            }
-        )
+        images = _LazyImages({name: (lambda camera=camera: sim.render(camera)) for name, camera in CAMERAS.items()})
+        if self.control == "joints":
+            return Observation(images=images, state={"joint_pos": state}, instruction=instruction)
+        pose = [self._trackers[side].observe(state[ARM[side]], state[GRIP[side]]) for side in SIDES]
+        extra = dict(extra or {})
+        if self.depth:
+            extra.update({f"{name}_depth": (lambda camera=camera: sim.render_depth(camera)) for name, camera in CAMERAS.items()})
         return Observation(
             images=images,
-            state={"joint_pos": state, "holding": np.array([float(sim.skills.is_holding(state))])},
+            state={eef.EEF_STATE: np.concatenate(pose), "joint_pos": state},
             instruction=instruction,
+            extra=extra,
         )
 
     # -- privileged trace for grading -----------------------------------------

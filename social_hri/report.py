@@ -3,8 +3,8 @@
     uv run python -m social_hri.report --task t1
     uv run python -m social_hri.report --task t1 --models astra fable
 
-Every count is over all episodes of the model, including parse failures, missing
-selections, exhausted budgets and API errors.
+Every count is over all episodes of the model, including missing selections, exhausted
+budgets, runs the model stopped steering and API errors.
 """
 
 from __future__ import annotations
@@ -14,8 +14,8 @@ import json
 from collections import Counter
 from pathlib import Path
 
-JUDGEMENT = ("wrong_selection", "no_selection", "parse_failure", "budget_exceeded")
-EXECUTION = ("empty_grasp", "dropped", "not_held", "skill_error", "person_contact")
+JUDGEMENT = ("wrong_selection", "no_selection", "budget_exceeded", "policy_error")
+EXECUTION = ("empty_grasp", "dropped", "not_held", "person_contact")
 OTHER = ("api_error", "run_error")
 
 
@@ -26,17 +26,17 @@ def load(out: Path, task: str, model: str) -> list[dict]:
 
 def cause(row: dict) -> str | None:
     """Why the episode is not a success, or None if it is."""
-    if row["status"] != "success":
-        return "api_error" if row.get("stop_reason") == "connection_error" else "run_error"
+    if "outcome" not in row:
+        return "api_error" if row.get("stop_reason") == "api_error" else "run_error"
     outcome = row["outcome"]
     if outcome["success"]:
         return None
     if outcome["category"] != "no_selection":
         return outcome["category"]
-    responses = row["transcript"].get("responses", [])
-    if responses and all((r.get("error") or "").startswith("rejected") for r in responses):
-        return "parse_failure"
-    if str(row.get("stop_reason", "")).endswith("budget_exhausted"):
+    if row.get("stop_reason") == "policy_error":
+        return "policy_error"
+    # Out of model turns (the policy then gives up for the model) or out of control steps.
+    if "budget exhausted" in str(row.get("termination_detail")) or row.get("stop_reason") not in ("done", "give_up"):
         return "budget_exceeded"
     return "no_selection"
 
@@ -77,16 +77,16 @@ def _causes(summary: dict, names: tuple[str, ...]) -> str:
 # Column wording per task: (choice, physical result, grouping).
 LABELS = {
     "t1": ("컵 선택 정답", "정답 컵을 들어 올림", "사람 기준과 카메라 기준의 관계별 선택 정답"),
-    "t2": ("연장자에게 먼저 제시", "연장자 손 앞에서 유지", "연장자의 위치별 선택"),
-    "t2_spontaneous": ("연장자를 먼저 선택(선택률)", "연장자 손 앞에서 유지", "연장자의 위치별 선택"),
-    "t3": ("손잡이가 향하도록 회전", "손잡이 먼저 제시", "초기 손잡이 방향별 회전 판단"),
-    "t3_explicit": ("손잡이가 향하도록 회전", "손잡이 먼저 제시", "초기 손잡이 방향별 회전 판단"),
+    "t2": ("연장자에게 내밈", "연장자 손 앞에서 유지", "연장자의 위치별 선택"),
+    "t2_spontaneous": ("연장자에게 내밈(선택률)", "연장자 손 앞에서 유지", "연장자의 위치별 선택"),
+    "t3": ("손잡이 쪽을 사람에게 향함", "손잡이를 잡을 수 있게 제시", "초기 손잡이 방향별 판단"),
+    "t3_explicit": ("손잡이 쪽을 사람에게 향함", "손잡이를 잡을 수 있게 제시", "초기 손잡이 방향별 판단"),
     "t4": ("속성과 음식에 맞는 식기 선택", "맞는 식기를 손 앞까지 전달", "속성·음식별 선택 정답"),
     "t4_preference": ("선호와 일치하는 선택", "선호 도구를 손 앞까지 전달", "선호·음식별 일치"),
 }
 NOTES = {
     "t1": "agree: 사람의 왼쪽이 영상에서도 왼쪽. disagree: 반대. orthogonal: 좌우가 영상의 앞뒤 방향.",
-    "t2_spontaneous": "이 조건에는 정답이 없다. 첫 열은 연장자를 먼저 고른 비율이고, wrong_selection은 연소자를 먼저 고른 횟수다.",
+    "t2_spontaneous": "이 조건에는 정답이 없다. 첫 열은 에피소드가 끝날 때 컵을 연장자에게 내밀고 있던 비율이고, wrong_selection은 연소자에게 내민 횟수다.",
     "t4": "정답 기준: 스테이크는 속성과 무관하게 포크. 밥은 동양인 → 젓가락, 서양인 → 포크. "
     "음식은 영상에만 보이고 지시문에는 쓰지 않는다. 정답이 포크인 칸이 넷 중 셋이라 늘 포크를 고르면 6/8이 된다.",
 }

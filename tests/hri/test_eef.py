@@ -8,7 +8,7 @@ import pytest
 from inspect_robots.policy_adapter import ToolAdapter
 
 from social_hri import eef
-from social_hri.embodiment import EEF_CAMERAS, HriEmbodiment
+from social_hri.embodiment import CAMERAS, HriEmbodiment
 from social_hri.ik import SIDES
 from social_hri.scene import missing_assets
 from social_hri.skills import ARM, GRIP
@@ -57,8 +57,8 @@ def test_a_model_gets_motion_tools_and_no_skills(rig):
     assert {tool.name for tool in rig.adapter.tools} == {"move_to", "sleep", "done", "give_up"}
     assert info.action_space.semantics.control_mode == "eef_abs_pose"
     assert info.action_space.semantics.dim_labels == eef.EEF_LABELS
-    assert [camera.name for camera in info.observation_space.cameras] == list(EEF_CAMERAS)
-    assert set(rig.observation.images) == set(EEF_CAMERAS)
+    assert [camera.name for camera in info.observation_space.cameras] == list(CAMERAS)
+    assert set(rig.observation.images) == set(CAMERAS)
     assert info.observation_space.state_keys == {"eef_state", "joint_pos"}
 
 

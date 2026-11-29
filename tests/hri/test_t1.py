@@ -2,7 +2,6 @@ import math
 
 import pytest
 
-from social_hri.observe import policy_image
 from social_hri.scene import Item, Person, SceneSpec, load_avatar
 from social_hri.tasks import (
     ROBOT_CAMERA,
@@ -71,6 +70,6 @@ def test_layouts_are_reproducible(sim):
     assert first == [e.spec for e in t1_episodes(sim, n_layouts=2, seed=3)]
 
 
-def test_policy_image_has_the_camera_size(sim):
+def test_scene_image_has_the_camera_size(sim):
     sim.load(_spec(math.pi))
-    assert policy_image(sim).shape == (sim.height, sim.width, 3)
+    assert sim.render().shape == (sim.height, sim.width, 3)

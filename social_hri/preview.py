@@ -1,4 +1,4 @@
-"""Render the policy image of every layout to check avatar, items, IDs and cameras.
+"""Render the scene camera of every layout to check avatar, items and cameras.
 
     uv run python -m social_hri.preview --out outputs/hri/preview.png
 """
@@ -11,7 +11,6 @@ from pathlib import Path
 import imageio.v3 as iio
 import numpy as np
 
-from .observe import policy_image
 from .sim import HriSim
 from .tasks import t1_episodes
 
@@ -35,8 +34,8 @@ def main() -> None:
     images = []
     for episode in t1_episodes(sim, args.layouts, args.seed)[::2]:
         sim.load(episode.spec, seed=args.seed)
-        images.append(policy_image(sim))
-        left = episode.spec.item(episode.answer["target_item"]).label
+        images.append(sim.render())
+        left = episode.answer["target_item"]
         print(f"{episode.meta['pair']}: {episode.meta['placement']}/{episode.meta['view']} "
               f"camera={episode.meta['camera_relation']} person-left cup={left}")
     sim.close()
