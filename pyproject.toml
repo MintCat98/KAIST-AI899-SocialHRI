@@ -50,6 +50,7 @@ deploy = [
 ]
 hri = [
     "inspect-robots>=1.0.0 ; python_version >= '3.11'",
+    "inspect-robots-agent>=0.30 ; python_version >= '3.11'",
     "openai",
     "anthropic",
     "pillow",
