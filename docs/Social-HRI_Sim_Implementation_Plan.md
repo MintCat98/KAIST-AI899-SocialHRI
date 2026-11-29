@@ -1,5 +1,7 @@
 # Social-HRI · MuJoCo 시뮬레이터와 Code-as-Policies 구현 계획
 
+> **제어 방식 변경.** 이 문서는 Code-as-Policies 구현을 기준으로 쓴 계획이다. `hri-eef` 브랜치부터는 모델이 Python 정책을 쓰지 않고 tool call로 엔드이펙터 목표를 직접 낸다(inspect-robots-agent의 `LLMAgentPolicy`, inspect-robots-yam의 `eef_pos` 인터페이스). 3절의 스킬 명세와 예산, 채점에서 선택을 읽는 방법은 더 이상 맞지 않는다. 현재 동작은 [social_hri/README.md](../social_hri/README.md)를 본다. Code-as-Policies 구현은 `hri-cap` 브랜치에 있다.
+
 2026-11-27 · 구현 담당 강민철 · 첫 산출물은 ‘사람 기준 왼쪽/오른쪽 컵’의 Sim 에피소드
 
 **구현 결정안.** ABC Sim의 YAM·작업대·머그 장면을 재사용한다. 받는 손을 내민 아바타 하나를 Blender에서 고정된 OBJ로 만들어 MuJoCo에 배치한다. Astra와 Fable은 같은 카메라 이미지, 지시문, Python 스킬 명세를 받아 짧은 정책 코드를 생성한다. 실험의 종료 시점은 로봇이 선택한 물체를 수령인에게 제시하고 잠시 유지한 순간이다. 사람의 실제 인수, 포인팅·손잡이 성향 인식은 이번 Sim 범위 밖이다. 아래의 횟수·허용오차·예산은 파일럿 제안값이다.
