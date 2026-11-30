@@ -2,6 +2,7 @@
 
     uv run python -m social_hri.report --task t1
     uv run python -m social_hri.report --task t1 --models astra fable
+    uv run python -m social_hri.report --summary --out outputs/hri/final   # every task in one table
 
 Every count is over all episodes of the model, including missing selections, exhausted
 budgets, runs the model stopped steering and API errors.
@@ -118,12 +119,66 @@ def render(task: str, summaries: dict[str, dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _rate(count: int, total: int) -> str:
+    return f"{count}/{total} ({100 * count / total:.0f}%)" if total else "-"
+
+
+def render_summary(rows: dict[str, dict[str, list[dict]]]) -> str:
+    """One table over every task and model, and one instruction per task as the model reads it.
+
+    `rows` maps task -> model -> stored episodes. Rates are over the episodes stored so far.
+    """
+    lines = [
+        "# 결과 요약",
+        "",
+        "| 과제 | 모델 | 에피소드 | 선택 정답 | 과제 성공 | 올바른 선택 중 실행 성공 | 채점 제외 |",
+        "| --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for task, models in rows.items():
+        for model, episodes in models.items():
+            s = summarise(episodes)
+            unscored = sum("outcome" not in row for row in episodes)
+            lines.append(
+                f"| {task} | {model} | {s['total']} | {_rate(s['selection_correct'], s['total'])} "
+                f"| {_rate(s['lifted'], s['total'])} | {_rate(s['lifted_given_correct'], s['selection_correct'])} | {unscored} |"
+            )
+    lines += [
+        "",
+        "선택 정답은 과제별로 뜻이 다르다: " + "; ".join(f"{task} = {LABELS[task][0]}" for task in rows if task in LABELS) + ".",
+        "과제 성공은 올바른 선택이 물리적으로도 달성된 경우다. 채점 제외는 요청 실패로 점수를 매기지 않은 에피소드다.",
+        "",
+        "## 지시문 예시",
+    ]
+    for task, models in rows.items():
+        first = min((row for episodes in models.values() for row in episodes), key=lambda row: row["id"], default=None)
+        if first is not None:
+            lines += ["", f"{task} (`{first['id']}`)", "", "```", first["instruction"], "```"]
+    return "\n".join(lines) + "\n"
+
+
+def stored(out: Path) -> dict[str, dict[str, list[dict]]]:
+    """Every task and model with stored episodes under `out`."""
+    rows: dict[str, dict[str, list[dict]]] = {}
+    for folder in sorted(out.glob("*/*/episodes")):
+        episodes = load(out, folder.parts[-3], folder.parts[-2])
+        if episodes:
+            rows.setdefault(folder.parts[-3], {})[folder.parts[-2]] = episodes
+    return rows
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--task", default="t1")
     parser.add_argument("--models", nargs="*", help="default: every model with stored episodes")
     parser.add_argument("--out", type=Path, default=Path("outputs/hri"))
+    parser.add_argument("--summary", action="store_true", help="one table over every task under --out (summary.md)")
     args = parser.parse_args()
+
+    if args.summary:
+        text = render_summary(stored(args.out))
+        (args.out / "summary.md").write_text(text)
+        print(text)
+        return
 
     models = args.models or sorted(p.name for p in (args.out / args.task).iterdir() if (p / "episodes").is_dir())
     summaries = {model: summarise(load(args.out, args.task, model)) for model in models}

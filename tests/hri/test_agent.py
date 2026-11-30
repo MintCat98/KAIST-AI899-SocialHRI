@@ -120,3 +120,23 @@ def test_resume_keeps_only_graded_episodes(tmp_path):
         (tmp_path / "episodes" / f"{row['id']}.json").write_text(json.dumps(row))
     assert stored_rows(tmp_path) == {"t1-000-left": graded}
     assert stored_rows(tmp_path / "missing") == {}
+
+
+def test_the_summary_lists_rates_per_task_and_model_and_one_instruction_per_task(tmp_path):
+    def row(task, index, category, correct):
+        outcome = {"category": category, "choice": "x", "choice_correct": correct, "achieved": None, "success": category == "success", "detail": ""}
+        return {"id": f"{task}-{index}", "instruction": f"instruction of {task}-{index}", "meta": {}, "status": "success", "outcome": outcome}
+
+    for task, model, rows in (
+        ("t1", "opus_cli", [row("t1", 0, "success", True), row("t1", 1, "dropped", True), row("t1", 2, "wrong_selection", False)]),
+        ("t1", "terra_cli", [row("t1", 0, "success", True), {"id": "t1-1", "instruction": "x", "meta": {}, "status": "error", "stop_reason": API_ERROR}]),
+        ("t3", "opus_cli", [row("t3", 5, "success", True)]),
+    ):
+        folder = tmp_path / task / model / "episodes"
+        folder.mkdir(parents=True)
+        for item in rows:
+            (folder / f"{item['id']}.json").write_text(json.dumps(item))
+    text = report.render_summary(report.stored(tmp_path))
+    assert "| t1 | opus_cli | 3 | 2/3 (67%) | 1/3 (33%) | 1/2 (50%) | 0 |" in text
+    assert "| t1 | terra_cli | 2 | 1/2 (50%) | 1/2 (50%) | 1/1 (100%) | 1 |" in text
+    assert "t1 (`t1-0`)\n\n```\ninstruction of t1-0\n```" in text and "instruction of t3-5" in text
