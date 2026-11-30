@@ -109,6 +109,18 @@ def test_a_target_the_arm_cannot_pose_is_reported_to_the_model(rig):
     assert "change the target rather than re-sending it" in observation.extra["motion_report"]["lines"][-1]
 
 
+def test_a_target_out_of_reach_stops_the_arm_without_winding_it_up(rig):
+    # Straight down at this height is just beyond the wrist limit. Following it used to walk the base
+    # joint round by 2.5 rad, after which no target could be reached any more.
+    rig.move(right_x=0.22, right_y=0.26, right_z=0.15, right_pitch=-0.77)
+    assert abs(rig.observation.state["joint_pos"][ARM["right"]][0]) < 1.5
+    home = {"right_x": 0.12, "right_y": 0.05, "right_z": 0.18, "right_yaw": 0.0, "right_pitch": 0.0, "right_roll": 0.0}
+    observation = rig.move(**home)
+    state = dict(zip(eef.EEF_LABELS, observation.state["eef_state"], strict=True))
+    assert all(abs(state[name] - value) < 0.02 for name, value in home.items())
+    assert observation.extra["motion_report"]["arms"]["right"]["cause"] == "on_target"
+
+
 def test_eef_targets_can_grasp_and_lift_a_cup(rig):
     item = rig.scene.target.spec["target_item"]
     pos, _ = rig.sim.item_pose(item)

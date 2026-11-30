@@ -15,7 +15,7 @@ import numpy as np
 from inspect_robots.spaces import ActionSemantics, Box, StateField, StateSpec
 
 from .ik import SIDES, ArmKinematics, rotation_error
-from .skills import GRIP, GRIP_STEPS, PAD_CENTRE
+from .skills import _SEEDS, GRIP, GRIP_STEPS, HOME_Q, PAD_CENTRE
 
 EEF_PARTS = ("x", "y", "z", "yaw", "pitch", "roll", "gripper")
 EEF_LABELS = tuple(f"{side}_{part}" for side in SIDES for part in EEF_PARTS)
@@ -164,7 +164,18 @@ class ArmTracker:
         if resynced:
             self.q_cmd = np.clip(q_measured, self.kin.lower, self.kin.upper)
         pad, rot = self._target(values)
-        converged, solution = self.kin.track(pad - rot @ PAD_CENTRE, rot, self.q_cmd)
+        site = pad - rot @ PAD_CENTRE
+        converged, solution = self.kin.track(site, rot, self.q_cmd)
+        if not converged:
+            # A few iterations from the last command found nothing. Left to itself the solver then
+            # trades position for orientation a little more every step and winds the arm into a
+            # pose it cannot leave. Solve to the end instead, from here and from the standard poses,
+            # and take the answer nearest the arm; accepting only nearby answers left the arm unable
+            # to get back home from some poses. A target no start reaches cannot be held at all,
+            # and the arm stays where it is.
+            found = [q for seed in (self.q_cmd, HOME_Q, *_SEEDS) if (q := self.kin.solve(site, rot, seed)) is not None]
+            converged = bool(found)
+            solution = min(found, key=lambda q: np.abs(q - self.q_cmd).max()) if found else self.q_cmd.copy()
         delta = solution - self.q_cmd
         self.q_cmd = self.q_cmd + np.clip(delta, -JOINT_STEP_LIMIT, JOINT_STEP_LIMIT)
         window = self.window
