@@ -12,6 +12,7 @@ abc_sim/models/assets/
 abc_sim/models/assets_robocasa/
 MUJOCO_LOG.TXT
 wandb/
+.DS_Store
 # Robot recordings, review videos, and exports (deploy/).
 data/
 .python-version
