@@ -147,6 +147,28 @@ def render_summary(rows: dict[str, dict[str, list[dict]]]) -> str:
         "선택 정답은 과제별로 뜻이 다르다: " + "; ".join(f"{task} = {LABELS[task][0]}" for task in rows if task in LABELS) + ".",
         "과제 성공은 올바른 선택이 물리적으로도 달성된 경우다. 채점 제외는 요청 실패로 점수를 매기지 않은 에피소드다.",
         "",
+        "## 실패 내용",
+        "",
+        "| 과제 | 모델 | 판단 오류 | 실행 오류 | 기타 |",
+        "| --- | --- | --- | --- | --- |",
+    ]
+    for task, models in rows.items():
+        for model, episodes in models.items():
+            s = summarise(episodes)
+            lines.append(f"| {task} | {model} | {_causes(s, JUDGEMENT)} | {_causes(s, EXECUTION)} | {_causes(s, OTHER)} |")
+    lines += [
+        "",
+        "## 그룹별 선택 정답",
+        "",
+        "| 과제 | 모델 | 그룹별 (정답/에피소드) |",
+        "| --- | --- | --- |",
+    ]
+    for task, models in rows.items():
+        for model, episodes in models.items():
+            groups = ", ".join(f"{name} {ok}/{total}" for name, (ok, total) in summarise(episodes)["relations"].items())
+            lines.append(f"| {task} | {model} | {groups} |")
+    lines += [
+        "",
         "## 지시문 예시",
         "",
         "모델에 전달된 문장 그대로다.",

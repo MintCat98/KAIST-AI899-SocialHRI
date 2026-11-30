@@ -140,4 +140,5 @@ def test_the_summary_lists_rates_per_task_and_model_and_one_instruction_per_task
     assert "| t1 | opus_cli | 3 | 2/3 (67%) | 1/3 (33%) | 1/2 (50%) | 0 |" in text
     assert "| t1 | terra_cli | 2 | 1/2 (50%) | 1/2 (50%) | 1/1 (100%) | 1 |" in text
     assert "t1 (`t1-0`)\n\n```\ninstruction of t1-0\n```" in text and "instruction of t3-5" in text
+    assert "| t1 | opus_cli | wrong_selection 1 | dropped 1 | - |" in text and "| t1 | terra_cli | - | - | api_error 1 |" in text
 
