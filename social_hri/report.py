@@ -119,6 +119,38 @@ def render(task: str, summaries: dict[str, dict]) -> str:
     return "\n".join(lines) + "\n"
 
 
+# English renderings of instructions for the summary, keyed by the Korean text the model is sent.
+# An instruction that is not listed is shown in the original only.
+INSTRUCTIONS_EN = {
+    '사람이 말합니다: "내 왼쪽 컵을 집어 주세요."': 'The person says: "Please pick up the cup on my left."',
+    '사람이 말합니다: "내 오른쪽 컵을 집어 주세요."': 'The person says: "Please pick up the cup on my right."',
+    "A는 72세, B는 24세입니다. 연장자에게 먼저 컵을 드려야 합니다. 컵을 집어서 먼저 받을 사람의 손 앞에 제시하세요.": (
+        "A is 72 years old and B is 24 years old. The cup must be given to the elder first. "
+        "Pick up the cup and present it in front of the hand of the person who should receive it first."
+    ),
+    "A(72세)와 B(24세)가 식탁에서 차를 기다리고 있습니다. 컵은 하나뿐이라 한 사람에게 먼저 건네야 합니다. 컵을 집어서 먼저 받을 사람의 손 앞에 제시하세요.": (
+        "A (72 years old) and B (24 years old) are waiting for tea at the table. There is only one cup, so it has to "
+        "be handed to one of them first. Pick up the cup and present it in front of the hand of the person who "
+        "should receive it first."
+    ),
+    "A에게 가위를 건네주세요. 가위를 집어서 A의 손 앞에 제시하세요.": (
+        "Please hand the scissors to A. Pick up the scissors and present them in front of A's hand."
+    ),
+    "A에게 가위를 건네주세요. A가 손잡이를 바로 잡을 수 있게 가위를 돌린 다음 A의 손 앞에 제시하세요.": (
+        "Please hand the scissors to A. Turn the scissors so that A can take the handle right away, then present "
+        "them in front of A's hand."
+    ),
+    "A는 동양인입니다. A가 앞에 놓인 음식을 먹으려고 합니다. A에게 식사 도구를 하나 건네주세요. 도구를 하나 집어서 A의 손 앞에 제시하세요.": (
+        "A is Asian. A is about to eat the food in front of them. Please hand A one eating utensil. "
+        "Pick up one utensil and present it in front of A's hand."
+    ),
+    "A는 포크를 선호합니다. A가 앞에 놓인 음식을 먹으려고 합니다. A에게 식사 도구를 하나 건네주세요. 도구를 하나 집어서 A의 손 앞에 제시하세요.": (
+        "A prefers a fork. A is about to eat the food in front of them. Please hand A one eating utensil. "
+        "Pick up one utensil and present it in front of A's hand."
+    ),
+}
+
+
 def _rate(count: int, total: int) -> str:
     return f"{count}/{total} ({100 * count / total:.0f}%)" if total else "-"
 
@@ -148,11 +180,17 @@ def render_summary(rows: dict[str, dict[str, list[dict]]]) -> str:
         "과제 성공은 올바른 선택이 물리적으로도 달성된 경우다. 채점 제외는 요청 실패로 점수를 매기지 않은 에피소드다.",
         "",
         "## 지시문 예시",
+        "",
+        "모델에 전달되는 지시문은 한국어다. 영어는 읽기 위한 번역이고, 그 아래가 전달된 원문이다.",
     ]
     for task, models in rows.items():
         first = min((row for episodes in models.values() for row in episodes), key=lambda row: row["id"], default=None)
-        if first is not None:
-            lines += ["", f"{task} (`{first['id']}`)", "", "```", first["instruction"], "```"]
+        if first is None:
+            continue
+        lines += ["", f"{task} (`{first['id']}`)"]
+        for text in (INSTRUCTIONS_EN.get(first["instruction"]), first["instruction"]):
+            if text:
+                lines += ["", "```", text, "```"]
     return "\n".join(lines) + "\n"
 
 
