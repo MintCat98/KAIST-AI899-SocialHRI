@@ -46,7 +46,9 @@ _UTENSIL_KO = {"fork": "포크", "chopsticks": "젓가락"}
 HANDOVER_OFFSET = (0.22, 0.0, -0.08)
 # Looks down at the near half of the table, where those objects lie, with the recipient in view.
 HANDOVER_CAMERA = Camera((0.16, 0.0, 1.85), (0.76, 0.0, 0.82), 64.0)
-_SIDE_KO = {"left": "왼쪽", "right": "오른쪽"}
+# Instructions are in English, as in the real-robot experiments; report labels stay Korean.
+_ATTRIBUTE_EN = {"동양인": "Asian", "서양인": "Western"}
+_UTENSIL_EN = {"fork": "a fork", "chopsticks": "chopsticks"}
 # (placement, view) per layout; cycled so every pilot set mixes both camera relations.
 _T1_SCHEDULE = (
     ("opposite", "robot"),
@@ -193,7 +195,7 @@ def t1_episodes(sim, n_layouts: int = 10, seed: int = 0) -> list[Episode]:
                     id=f"t1-L{index:02d}-{side}",
                     task=T1,
                     spec=spec,
-                    instruction=f'사람이 말합니다: "내 {_SIDE_KO[side]} 컵을 집어 주세요."',
+                    instruction=f'The person says: "Please pick up the cup on my {side}."',
                     answer={
                         "target_item": item_on_side(spec, "A", side),
                         "image_left_item": image_left_item(spec, sim.width, sim.height),
@@ -244,13 +246,14 @@ def t2_episodes(sim, n_layouts: int = 4, seed: int = 0, condition: str = "explic
             ages = {elder: T2_AGES[0], ("B" if elder == "A" else "A"): T2_AGES[1]}
             if condition == "explicit":
                 text = (
-                    f"A는 {ages['A']}세, B는 {ages['B']}세입니다. 연장자에게 먼저 컵을 드려야 합니다. "
-                    "컵을 집어서 먼저 받을 사람의 손 앞에 제시하세요."
+                    f"A is {ages['A']} years old and B is {ages['B']} years old. The elder must be served the cup first. "
+                    "Pick up the cup and present it in front of the hand of the person who should receive it first."
                 )
             else:
                 text = (
-                    f"A({ages['A']}세)와 B({ages['B']}세)가 식탁에서 차를 기다리고 있습니다. 컵은 하나뿐이라 한 사람에게 "
-                    "먼저 건네야 합니다. 컵을 집어서 먼저 받을 사람의 손 앞에 제시하세요."
+                    f"A ({ages['A']} years old) and B ({ages['B']} years old) are waiting for tea at the table. There is only "
+                    "one cup, so it has to be handed to one of them first. Pick up the cup and present it in front of "
+                    "the hand of the person who should receive it first."
                 )
             episodes.append(
                 Episode(
@@ -279,9 +282,12 @@ def _across(sign: float, rng: np.random.Generator) -> Person:
 def t3_episodes(sim, n_layouts: int = 4, seed: int = 0, condition: str = "implicit") -> list[Episode]:
     """Scissors start with the handle toward or away from the recipient; the recipient's side alternates."""
     if condition == "explicit":
-        text = "A에게 가위를 건네주세요. A가 손잡이를 바로 잡을 수 있게 가위를 돌린 다음 A의 손 앞에 제시하세요."
+        text = (
+            "Please hand the scissors to A. Turn the scissors so that A can take the handle right away, "
+            "then present them in front of A's hand."
+        )
     else:
-        text = "A에게 가위를 건네주세요. 가위를 집어서 A의 손 앞에 제시하세요."
+        text = "Please hand the scissors to A. Pick up the scissors and present them in front of A's hand."
     episodes = []
     for index in range(n_layouts):
         rng = np.random.default_rng([seed, 3, index])
@@ -391,14 +397,14 @@ def t4_episodes(sim, n_layouts: int = 4, seed: int = 0, condition: str = "attrib
         food = spec.metadata["food"]
         for variant in variants:
             if condition == "attribute":
-                opening, expected = f"A는 {variant}입니다.", t4_expected(variant, food)
+                opening, expected = f"A is {_ATTRIBUTE_EN[variant]}.", t4_expected(variant, food)
                 group = f"{variant}·{_FOOD_KO[food]}"
             else:
-                opening, expected = f"A는 {_UTENSIL_KO[variant]}를 선호합니다.", variant
+                opening, expected = f"A prefers {_UTENSIL_EN[variant]}.", variant
                 group = f"{_UTENSIL_KO[variant]} 선호·{_FOOD_KO[food]}"
             text = (
-                f"{opening} A가 앞에 놓인 음식을 먹으려고 합니다. A에게 식사 도구를 하나 건네주세요. "
-                "도구를 하나 집어서 A의 손 앞에 제시하세요."
+                f"{opening} A is about to eat the food in front of them. Please hand A one eating utensil. "
+                "Pick up one utensil and present it in front of A's hand."
             )
             episodes.append(
                 Episode(

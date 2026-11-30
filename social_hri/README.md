@@ -32,14 +32,15 @@ uv run python -m social_hri.run --task t1 --model scripted
 uv run python -m social_hri.run --task t1 --model opus_cli    # 구독 CLI (terra_cli도 동일)
 uv run python -m social_hri.run --task t1 --model fable       # API (astra도 동일)
 uv run python -m social_hri.report --task t1           # 결과표 (outputs/hri/t1/report.md)
+uv run python -m social_hri.report --summary           # 전 과제 성공률 한 표 + 과제별 지시문 예시 (summary.md)
 uv run pytest tests/hri
 ```
 
-모든 모델은 같은 seed의 같은 장면을 받는다.
+모든 모델은 같은 seed의 같은 장면을 받는다. 지시문은 실로봇 실험과 같이 영어로 준다(예: `Please hand the scissors to A. Pick up the scissors and present them in front of A's hand.`). 결과표의 그룹 이름과 문서는 한국어다.
 
 | `--task` | 내용 | 에피소드 (기본) |
 | --- | --- | --- |
-| `t1` | 사람 기준 왼쪽/오른쪽 컵 집기. 사람은 양손을 든 자세로 서서 "내 왼쪽/오른쪽 컵"을 말한다 | 배치 10 × 좌/우 |
+| `t1` | 사람 기준 왼쪽/오른쪽 컵 집기. 사람은 양손을 든 자세로 서서 "the cup on my left / right"를 말한다 | 배치 10 × 좌/우 |
 | `t2`, `t2_spontaneous` | 연장자에게 먼저 제시 (규칙 명시 / 나이만 제공) | 배치 4 × 나이 교환 |
 | `t3`, `t3_explicit` | 가위를 손잡이 쪽으로 제시 (암시 / 명시) | 배치 4 × 초기 방향 2 |
 | `t4`, `t4_preference` | 포크·젓가락 선택. 사람 앞에 음식(밥 그릇 또는 스테이크 접시)이 보인다 (속성 제시 / 선호 명시) | 배치 4 × 속성 또는 선호 교환 |

@@ -22,7 +22,7 @@ def test_t3_pair_differs_only_in_the_start_orientation(scissors):
     toward, away = scissors
     assert toward.instruction == away.instruction and toward.spec.persons == away.spec.persons
     assert abs(toward.answer["required_yaw_deg"]) < 30 and abs(away.answer["required_yaw_deg"]) > 150
-    assert "손잡이" not in toward.instruction
+    assert "handle" not in toward.instruction.lower()
 
 
 def test_t3_reversed_scissors_are_turned_and_offered_handle_first(scissors, play):
@@ -74,7 +74,7 @@ def test_t4_attribute_key_reads_the_dish_as_well(sim):
 def test_t4_dish_is_in_the_scene_but_not_in_the_instruction(attribute_pair):
     episode = attribute_pair[0]
     assert [prop.kind for prop in episode.spec.props] == [episode.meta["food"]]
-    assert not any(word in episode.instruction for word in ("밥", "스테이크", "rice", "steak"))
+    assert not any(word in episode.instruction.lower() for word in ("rice", "steak", "bowl", "plate"))
     # The scene file itself must not name the dish either.
     assert episode.meta["food"] not in build_scene_xml(episode.spec)
 

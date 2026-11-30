@@ -141,12 +141,3 @@ def test_the_summary_lists_rates_per_task_and_model_and_one_instruction_per_task
     assert "| t1 | terra_cli | 2 | 1/2 (50%) | 1/2 (50%) | 1/1 (100%) | 1 |" in text
     assert "t1 (`t1-0`)\n\n```\ninstruction of t1-0\n```" in text and "instruction of t3-5" in text
 
-
-def test_summary_translations_match_the_instructions_the_tasks_write(sim):
-    from social_hri.tasks import t1_episodes, t2_episodes
-
-    # The first episode of a task is the one the summary shows.
-    episodes = [*t1_episodes(sim, 1), t2_episodes(sim, 1, condition="spontaneous")[0], t2_episodes(sim, 1)[0]]
-    assert all(episode.instruction in report.INSTRUCTIONS_EN for episode in episodes)
-    text = report.render_summary({"t1": {"m": [{"id": "t1-0", "instruction": episodes[0].instruction, "meta": {}, "status": "error"}]}})
-    assert '```\nThe person says: "Please pick up the cup on my left."\n```\n\n```\n사람이 말합니다' in text
