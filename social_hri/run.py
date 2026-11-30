@@ -22,7 +22,7 @@ from pathlib import Path
 from inspect_robots import eval as run_eval
 
 from .embodiment import HriEmbodiment
-from .grading import grade
+from .grading import evidence, grade
 from .policy import MAX_LLM_CALLS, MODELS, ScriptedPolicy, make_agent_policy
 from .sim import HriSim
 from .tasks import (
@@ -130,6 +130,7 @@ class EpisodeSink:
             row["status"] = "error"
         else:
             row["outcome"] = grade(record, scene.target)
+            row["evidence"] = evidence(record)
         self.rows[episode.id], self.records[episode.id] = row, record
         self._write(row)
         self.embodiment.save_video(self.out / "videos" / f"{episode.id}.mp4")
